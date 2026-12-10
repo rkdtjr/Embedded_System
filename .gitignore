@@ -1,0 +1,7 @@
+# build output
+servo_mg996r/rpi/servo
+*.o
+
+# python
+venv/
+__pycache__/
