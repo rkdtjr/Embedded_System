@@ -1,0 +1,328 @@
+/*
+ * control.c - L4 행동(상태 머신) + L3a 조준 + L3b 몸통
+ *
+ * "환산 각도": 헤드와 몸통이 함께 빛 방향을 바꾸므로, 몸통 각도를 헤드 각도로 환산해 더한 값을 쓴다.
+ *     yaw_eff = (H_YAW - 홈) + BASE_FOLLOW_SIGN * kb * (BASE - 홈)
+ *     pit_eff = (H_PIT - 홈) + MID_FOLLOW_SIGN  * ka * (ARM  - 홈)
+ *   조준(L3a)은 목표 환산 각도(yaw_eff_t, pit_eff_t)를 정하고, 헤드 목표는 매 주기
+ *     헤드 = 목표 환산 각도 - 몸통 환산분
+ *   으로 다시 계산한다. 그래서 몸통이 움직이면 헤드가 같은 주기에 반대로 보정된다(앞먹임).
+ *   남는 오차(환산 비율 kb, ka는 근사)는 다음 프레임의 카메라 피드백이 잡는다.
+ *
+ * 조준 지연 보정: 목표 환산 각도 = 촬영 순간의 환산 각도 + 영상 오차 각도 x aim_gain.
+ *   촬영 뒤 이미 움직인 양을 두 번 더하지 않는다.
+ *
+ * 몸통(L3b)
+ *   ARM : 손바닥 크기를 [p_lo, p_hi] 안에(손과의 거리). 손바닥 점이 화면 밖이면 올린다.
+ *         헤드 피치가 pit_relief_deg를 넘으면 그쪽(헤드 여유)이 우선.
+ *   BASE: 헤드 요를 yaw_pref 근처로 유지(넘겨받기). 작업 지점이 손에 가려 있으면 yaw_pref를
+ *         옆으로 바꿔 카메라(=빛)가 손 반대쪽 옆에서 보게 한다.
+ */
+#include <math.h>
+#include <string.h>
+#include "lamp.h"
+
+#define DEG (180.0 / 3.14159265358979323846)
+
+static double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static double sgn(double v) { return v > 0 ? 1.0 : (v < 0 ? -1.0 : 0.0); }
+
+const char *lamp_state_name(int st)
+{
+    static const char *N[] = { "IDLE", "TRACK", "HOLD", "SAFE" };
+    return (st >= 0 && st <= 3) ? N[st] : "?";
+}
+
+/* ---------- 환산 각도 ---------- */
+static double yaw_eff(const LampParams *p, const double q[LAMP_NJ])
+{
+    return (q[J_HYAW] - p->home[J_HYAW]) + p->base_follow_sign * p->kb * (q[J_BASE] - p->home[J_BASE]);
+}
+static double pit_eff(const LampParams *p, const double q[LAMP_NJ])
+{
+    return (q[J_HPIT] - p->home[J_HPIT]) + p->mid_follow_sign * p->ka * (q[J_ARM] - p->home[J_ARM]);
+}
+/* 목표 환산 각도에서 몸통 몫을 뺀 헤드 목표 */
+static double head_yaw_goal(const LampCtrl *c)
+{
+    const LampParams *p = &c->p;
+    return p->home[J_HYAW] + c->yaw_eff_t
+         - p->base_follow_sign * p->kb * (c->j.cmd[J_BASE] - p->home[J_BASE]);
+}
+static double head_pit_goal(const LampCtrl *c)
+{
+    const LampParams *p = &c->p;
+    return p->home[J_HPIT] + c->pit_eff_t
+         - p->mid_follow_sign * p->ka * (c->j.cmd[J_ARM] - p->home[J_ARM]);
+}
+
+void lamp_init(LampCtrl *c, const LampParams *p, int64_t now_ms)
+{
+    memset(c, 0, sizeof(*c));
+    c->p = *p;
+    joints_init(&c->j, p);
+    c->st = ST_IDLE;
+    c->last_frame_ms = now_ms;
+    c->led = (int)p->led_idle;
+}
+
+void lamp_on_frame(LampCtrl *c, const VisionFrame *f, int64_t now_ms)
+{
+    /* 순번이 거꾸로 가면 버림. 크게 줄었으면 송신 쪽이 다시 시작한 것으로 봄 */
+    if (c->have_frame && f->seq <= c->fr.seq && c->fr.seq - f->seq < 100) return;
+    c->fr = *f;
+    c->have_frame = 1;
+    c->new_frame = 1;
+    c->last_frame_ms = now_ms;
+    c->latency_ms = now_ms - f->t_cap_ms;
+}
+
+/* 손 고르기: 추적 중이면 직전 손과 가까운 것, 아니면 점수가 높은 것 */
+static const Hand *pick_hand(LampCtrl *c)
+{
+    const Hand *best = NULL;
+    double best_key = 1e30;
+    for (int k = 0; k < c->fr.n; k++) {
+        const Hand *hd = &c->fr.hands[k];
+        if (hd->score < c->p.min_score) continue;
+        double key;
+        if (c->has_prev) {
+            double cx = 0, cy = 0;
+            for (int i = 0; i < 21; i += 4) { cx += hd->p[i].x; cy += hd->p[i].y; }
+            key = hypot(cx / 6 - c->prev_cx, cy / 6 - c->prev_cy);
+        } else {
+            key = -hd->score;
+        }
+        if (key < best_key) { best_key = key; best = hd; }
+    }
+    if (best) {
+        double cx = 0, cy = 0;
+        for (int i = 0; i < 21; i += 4) { cx += best->p[i].x; cy += best->p[i].y; }
+        c->prev_cx = (float)(cx / 6);  c->prev_cy = (float)(cy / 6);  c->has_prev = 1;
+    }
+    return best;
+}
+
+static int hand_still(const LampCtrl *c)
+{
+    int n = (int)c->p.still_frames;
+    if (n < 2) n = 2;
+    if (n > 32) n = 32;
+    if (c->hist_n < n) return 0;
+    double ylo = 1e9, yhi = -1e9, plo = 1e9, phi = -1e9;
+    for (int k = 1; k <= n; k++) {
+        int i = (c->hist_i - k + 32) % 32;
+        ylo = fmin(ylo, c->hist_yaw[i]);  yhi = fmax(yhi, c->hist_yaw[i]);
+        plo = fmin(plo, c->hist_pit[i]);  phi = fmax(phi, c->hist_pit[i]);
+    }
+    return (yhi - ylo) < c->p.still_deg && (phi - plo) < c->p.still_deg;
+}
+
+/* 새 프레임: 조준 목표와 몸통 판단 값 갱신 */
+static void track_frame(LampCtrl *c, const HandFeat *ft)
+{
+    const LampParams *p = &c->p;
+    const VisionFrame *f = &c->fr;
+    double fpx = (f->h / 2.0) / tan(p->fovy_deg / 2.0 / DEG);
+
+    /* L3a 조준: 촬영 순간 각도 + 영상 오차.
+     * 조준점 = 작업 지점에서 손바닥 쪽으로 aim_blend만큼 당긴 점. 화각이 좁아 작업 지점을 정중앙에
+     * 두면 손목이 잘리므로, 손을 화면에 더 남긴다. LED는 퍼짐이 넓어 빛은 작업 지점에 충분히 닿는다. */
+    double ax = ft->work_x + p->aim_blend * (ft->center_x - ft->work_x);
+    double ay = ft->work_y + p->aim_blend * (ft->center_y - ft->work_y);
+    double ex = atan((ax - f->w / 2.0) / fpx) * DEG;
+    double ey = atan((ay - f->h / 2.0) / fpx) * DEG;
+    if (fabs(ex) < p->aim_deadband_deg) ex = 0;
+    if (fabs(ey) < p->aim_deadband_deg) ey = 0;
+    double qc[LAMP_NJ];
+    joints_at(&c->j, f->t_cap_ms, qc);
+    c->yaw_eff_t = yaw_eff(p, qc) + p->yaw_sign * p->aim_gain * ex;
+    c->pit_eff_t = pit_eff(p, qc) + p->pitch_sign * p->aim_gain * ey;
+
+    /* 목표가 관절로 낼 수 있는 범위를 넘지 않게 (손이 닿지 않는 곳에 있을 때 목표가 쌓이지 않도록) */
+    {
+        double hy0 = p->min[J_HYAW] - p->home[J_HYAW], hy1 = p->max[J_HYAW] - p->home[J_HYAW];
+        double b0 = p->base_follow_sign * p->kb * (p->min[J_BASE] - p->home[J_BASE]);
+        double b1 = p->base_follow_sign * p->kb * (p->max[J_BASE] - p->home[J_BASE]);
+        c->yaw_eff_t = clampd(c->yaw_eff_t, hy0 + fmin(b0, b1), hy1 + fmax(b0, b1));
+        double hp0 = p->min[J_HPIT] - p->home[J_HPIT], hp1 = p->max[J_HPIT] - p->home[J_HPIT];
+        double a0 = p->mid_follow_sign * p->ka * (p->min[J_ARM] - p->home[J_ARM]);
+        double a1 = p->mid_follow_sign * p->ka * (p->max[J_ARM] - p->home[J_ARM]);
+        c->pit_eff_t = clampd(c->pit_eff_t, hp0 + fmin(a0, a1), hp1 + fmax(a0, a1));
+    }
+    c->aim_valid = 1;
+
+    c->hist_yaw[c->hist_i] = c->yaw_eff_t;
+    c->hist_pit[c->hist_i] = c->pit_eff_t;
+    c->hist_i = (c->hist_i + 1) % 32;
+    if (c->hist_n < 32) c->hist_n++;
+
+    /* 특징 저역 통과 */
+    if (!c->feat_init) { c->palm_f = ft->palm_ratio; c->occ_f = ft->occlusion; c->feat_init = 1; }
+    else {
+        c->palm_f += p->ema * (ft->palm_ratio - c->palm_f);
+        c->occ_f  += p->ema * (ft->occlusion  - c->occ_f);
+    }
+
+    /* L3b 거리: 범위를 벗어난 상태가 이어지면 켜고, 가운데 근처로 오면 끔 */
+    int out = c->palm_f < p->p_lo || c->palm_f > p->p_hi || ft->in_view < p->in_view_min;
+    c->dist_count = out ? c->dist_count + 1 : 0;
+    if (c->dist_count >= p->dist_confirm) c->dist_active = 1;
+    if (c->dist_active && fabs(c->palm_f - p->p_mid) < p->p_tol && ft->in_view >= p->in_view_min)
+        c->dist_active = 0;
+
+    /* L3b "뒤에서 보기" 점수(도): 카메라가 작업 지점을 손등 쪽에서 비스듬히 내려다보는 정도.
+     *   카메라가 보는 방향(영상 좌표) look = 헤드 요, (헤드 피치 + 팔 피치) 기울기
+     *   카메라는 look의 반대쪽에 있으므로, -look이 손 방향(작업 지점 -> 손바닥)과 겹치는 만큼이 점수.
+     *   손가락을 숙이고 일할 때 손등 뒤에서 보면 손가락과 손바닥이 작업 지점을 가린다. */
+    {
+        const double *q = c->j.cmd;
+        double lx = p->yaw_sign * (q[J_HYAW] - p->home[J_HYAW]);
+        double ly = p->pitch_sign * ((q[J_HPIT] - p->home[J_HPIT])
+                                     + p->mid_follow_sign * p->ka * (q[J_ARM] - p->home[J_ARM]));
+        double hx = ft->center_x - ft->work_x, hy = ft->center_y - ft->work_y, hn = hypot(hx, hy);
+        double behind = hn > 1e-3 ? -(lx * hx + ly * hy) / hn : 0.0;
+        if (behind < 0) behind = 0;
+        c->behind_f = c->feat_init > 1 ? c->behind_f + p->ema * (behind - c->behind_f) : behind;
+        c->feat_init = 2;
+    }
+
+    /* L3b 가림: 손이 멈춘 채로 (2D 가림 또는 뒤에서 보기)가 이어지면 손 반대쪽 옆에서 보도록 */
+    int still = hand_still(c);
+    int occluded = c->occ_f > p->occ_trigger || c->behind_f > p->behind_deg;
+    if (occluded && still) c->occ_count++;
+    else if (!still || (c->occ_f < p->occ_goal && c->behind_f < p->behind_deg * 0.6)) c->occ_count = 0;
+    if (c->occ_count >= p->occ_confirm && c->yaw_pref == 0.0) {
+        double s = sgn(ft->work_x - ft->center_x);            /* 손이 왼쪽이면 +1: 카메라를 오른쪽으로 */
+        if (s == 0) s = 1;
+        c->yaw_pref = -s * p->yaw_sign * p->side_deg;
+        c->occ_count = 0;
+    }
+    /* 손이 한동안 움직이면 옆보기를 풀고 다시 판단.
+     * 몸통이 움직이는 동안의 목표 변화는 환산 비율 오차 때문이라 손의 움직임으로 세지 않는다. */
+    int body_moving = fabs(c->j.vel[J_BASE]) > 1.0 || fabs(c->j.vel[J_ARM]) > 1.0;
+    if (still) c->move_count = 0;
+    else if (!body_moving) c->move_count++;
+    if (c->move_count >= p->still_frames) c->yaw_pref = 0.0;
+}
+
+/* 매 주기: 몸통 목표 적분, 헤드 목표 다시 계산 */
+static void track_tick(LampCtrl *c, double dt)
+{
+    const LampParams *p = &c->p;
+    Joints *j = &c->j;
+
+    /* BASE: 헤드 요를 yaw_pref 근처로 */
+    double yh = head_yaw_goal(c) - p->home[J_HYAW];
+    double e = yh - c->yaw_pref;
+    double rate_b = 0;
+    if (fabs(e) > p->yaw_db_deg)
+        rate_b = p->base_follow_sign * p->k_off * (e - sgn(e) * p->yaw_db_deg) / p->kb;
+    rate_b = clampd(rate_b, -p->body_vmax, p->body_vmax);
+
+    /* ARM: 헤드 피치 여유가 우선, 아니면 거리 */
+    double ph = head_pit_goal(c) - p->home[J_HPIT];
+    double rate_a = 0;
+    if (fabs(ph) > p->pit_relief_deg) {
+        double ex = ph - sgn(ph) * p->pit_relief_deg;
+        rate_a = p->mid_follow_sign * p->k_off * 2.0 * ex / p->ka;
+    } else if (c->dist_active && c->palm_f > 1e-3) {
+        double lr = log(c->palm_f / p->p_mid);
+        if (c->feat.in_view < p->in_view_min && lr < 0.15) lr = 0.15;   /* 손바닥이 잘리면 올림 */
+        rate_a = p->arm_up_sign * p->k_dist * lr;
+    }
+    rate_a = clampd(rate_a, -p->body_vmax, p->body_vmax);
+
+    joints_set_goal(j, p, J_BASE, j->goal[J_BASE] + rate_b * dt);
+    joints_set_goal(j, p, J_ARM,  j->goal[J_ARM]  + rate_a * dt);
+    joints_set_goal(j, p, J_HYAW, head_yaw_goal(c));
+    joints_set_goal(j, p, J_HPIT, head_pit_goal(c));
+}
+
+void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
+{
+    const LampParams *p = &c->p;
+    LampState prev = c->st;
+
+    if (c->homing) {
+        /* 종료 복귀: 인식과 상관없이 홈으로만 */
+        c->st = ST_IDLE;
+    } else if (!c->have_frame || now_ms - c->last_frame_ms > p->t_stale_ms) {
+        c->st = ST_SAFE;
+    } else if (c->new_frame) {
+        const Hand *hd = pick_hand(c);
+        HandFeat ft;
+        features_compute(hd, c->fr.w, c->fr.h, p, &ft);
+        if (ft.valid) {
+            if (c->pinch && ft.pinch_ratio > p->pinch_off) c->pinch = 0;
+            else if (!c->pinch && ft.pinch_ratio < p->pinch_on) c->pinch = 1;
+        } else {
+            c->pinch = 0;
+            c->has_prev = 0;
+        }
+        int engaged = ft.valid && (p->require_pinch < 0.5 || c->pinch);
+        if (engaged) {
+            if (c->st == ST_IDLE || c->st == ST_SAFE) {
+                /* 새로 추적 시작: 지금 명령 각도에서 출발.
+                 * HOLD(잠깐 놓침)에서 돌아올 때는 거리/옆보기 상태를 그대로 이어 간다. */
+                for (int i = 0; i < LAMP_NJ; i++) c->j.goal[i] = c->j.cmd[i];
+                c->dist_active = 0;  c->dist_count = 0;  c->occ_count = 0;
+                c->feat_init = 0;  c->hist_n = 0;  c->yaw_pref = 0.0;  c->move_count = 0;
+            }
+            c->st = ST_TRACK;
+            c->feat = ft;
+            c->last_seen_ms = now_ms;
+            track_frame(c, &ft);
+        } else if (c->st == ST_TRACK || c->st == ST_HOLD) {
+            c->st = (now_ms - c->last_seen_ms > p->t_lost_ms) ? ST_IDLE : ST_HOLD;
+        } else {
+            c->st = ST_IDLE;
+        }
+        c->new_frame = 0;
+    } else if (c->st == ST_SAFE) {
+        c->st = ST_IDLE;
+    } else if (c->st == ST_HOLD && now_ms - c->last_seen_ms > p->t_lost_ms) {
+        c->st = ST_IDLE;
+    }
+
+    switch (c->st) {
+    case ST_TRACK:
+        track_tick(c, dt);
+        break;
+    case ST_SAFE:
+        if (prev != ST_SAFE)
+            for (int i = 0; i < LAMP_NJ; i++) c->j.goal[i] = c->j.cmd[i];   /* 그 자리에 멈춤 */
+        break;
+    case ST_IDLE:
+        /* 넓게 보기: 손을 오래 못 찾으면 팔을 올리고 헤드를 바로 아래로 (시야가 넓어짐) */
+        if (!c->homing && p->search_arm > 0 && now_ms - c->last_seen_ms > p->search_ms) {
+            joints_set_goal(&c->j, p, J_ARM, p->search_arm);
+            joints_set_goal(&c->j, p, J_HPIT, p->home[J_HPIT]);
+            joints_set_goal(&c->j, p, J_HYAW, p->home[J_HYAW]);
+        }
+        break;
+    default:
+        break;                                  /* HOLD: 목표 유지 */
+    }
+
+    joints_step(&c->j, p, dt, now_ms);
+    c->led = (c->st == ST_TRACK || c->st == ST_HOLD) ? (int)p->led_on : (int)p->led_idle;
+
+    if (o) {
+        memcpy(o->cmd, c->j.cmd, sizeof(o->cmd));
+        o->led = c->led;
+        o->state = c->st;
+        o->feat = c->feat;
+        o->yaw_eff_t = c->yaw_eff_t;  o->pit_eff_t = c->pit_eff_t;  o->yaw_pref = c->yaw_pref;
+        o->dist_active = c->dist_active;  o->occ_count = c->occ_count;
+        o->occ_f = c->occ_f;  o->palm_f = c->palm_f;  o->behind_f = c->behind_f;
+        o->latency_ms = c->latency_ms;
+    }
+}
+
+void lamp_go_home(LampCtrl *c)
+{
+    c->st = ST_IDLE;
+    c->homing = 1;
+    for (int i = 0; i < LAMP_NJ; i++) joints_set_goal(&c->j, &c->p, i, c->p.home[i]);
+}

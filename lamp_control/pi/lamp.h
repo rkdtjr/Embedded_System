@@ -1,0 +1,167 @@
+/*
+ * lamp.h - 무영 스탠드 제어 코어 (OS에 의존하지 않는 부분)
+ *
+ * 코어는 스레드, 소켓, 시리얼, 시계를 쓰지 않는다. 시간은 호출하는 쪽이 넘겨준다.
+ * 그래서 같은 코어를 Raspberry Pi 실행 파일(pi_main.c)과 시뮬 구동기(sim_main.c)가 함께 쓴다.
+ *
+ *   L4 행동    control.c  상태 머신 (IDLE / TRACK / HOLD / SAFE)
+ *   L3a 조준   control.c  헤드로 목표를 화면 중앙에 (지연 보정)
+ *   L3b 몸통   control.c  ARM으로 손과의 거리, BASE로 보는 방향(가림 회피)과 헤드 여유
+ *   L2 관절    joint.c    제한, 속도/가속 제한, 명령 기록
+ *   특징       features.c 랜드마크 -> 손바닥 크기, 핀치, 작업 지점, 가림 비율
+ *   메시지     vision_msg.c  Python -> C 인식 메시지 파싱
+ *
+ * 각도 단위는 서보 각도(도)이고 90이 홈이다. 관절 번호는 Pico 출력 순서와 같다.
+ */
+#ifndef LAMP_H
+#define LAMP_H
+
+#include <stdint.h>
+
+#define LAMP_NJ        4
+#define LAMP_MAX_HANDS 2
+#define LAMP_NLM       21
+#define LAMP_HIST      64          /* 명령 기록 길이 (50 Hz에서 약 1.3 s) */
+
+enum { J_BASE = 0, J_ARM = 1, J_HPIT = 2, J_HYAW = 3 };
+
+/* ---------- 인식 메시지 ---------- */
+typedef struct { float x, y, z; } Lm;               /* x, y 픽셀(원본, 반전 없음), z 상대 깊이(MediaPipe 형식) */
+typedef struct { float score; char side; Lm p[LAMP_NLM]; } Hand;
+typedef struct {
+    long    seq;
+    int64_t t_cap_ms;                                /* 촬영 시각 (monotonic ms) */
+    int     w, h, n;
+    Hand    hands[LAMP_MAX_HANDS];
+} VisionFrame;
+
+/* "V1 <seq> <t_cap_ms> <W> <H> <n> [<score> <L|R> <x0> <y0> <z0> ... <z20>]..." 0이면 성공 */
+int vision_parse(const char *line, VisionFrame *f);
+
+/* ---------- 파라미터 ---------- */
+typedef enum { TARGET_PINCH = 0, TARGET_PALM = 1 } TargetMode;
+
+typedef struct {
+    /* L2 관절 */
+    double home[LAMP_NJ], min[LAMP_NJ], max[LAMP_NJ];
+    double vmax[LAMP_NJ], amax[LAMP_NJ];            /* 도/초, 도/초^2 */
+
+    /* 방향 부호 (YunJJ shadowless_ctrl.c) + ARM_UP_SIGN */
+    double yaw_sign, pitch_sign, base_follow_sign, mid_follow_sign, arm_up_sign;
+    double kb, ka;            /* BASE 1도 / ARM 1도가 영상을 움직이는 양 (헤드 1도 대비) */
+
+    double fovy_deg;          /* 카메라 수직 화각 */
+
+    /* L4 켜기 */
+    double require_pinch;     /* 1이면 핀치할 때만 추적 */
+    double pinch_on, pinch_off, min_score;
+    double t_stale_ms, t_lost_ms;
+
+    /* 목표 */
+    double target_mode;       /* TargetMode */
+    double work_ahead;        /* 작업 지점: 핀치 중점에서 검지 방향으로 몇 배(x palm_px) 앞 */
+
+    /* L3a 조준 */
+    double aim_gain, aim_deadband_deg;
+    double aim_blend;         /* 조준점: 작업 지점(0) ~ 손바닥 중심(1) 사이 */
+    double search_arm, search_ms;  /* 손을 못 찾으면 이 ARM 각도로 올려 넓게 봄 (0이면 끔) */
+
+    /* L3b 거리 (손바닥 크기 / 영상 높이) */
+    double p_lo, p_hi, p_mid, p_tol, k_dist, dist_confirm, in_view_min;
+    double size_inframe_only;  /* 1이면 손 크기를 화면 안 뼈로만 잰다 */
+
+    /* L3b 가림 */
+    double work_r, finger_w, z_margin, occ_trigger, occ_goal, occ_confirm;
+    double still_deg, still_frames, side_deg, behind_deg;
+
+    /* L3b 헤드 여유 */
+    double yaw_db_deg, k_off, pit_relief_deg;
+
+    double body_vmax;         /* 몸통 계획 속도 (도/초), L2 vmax보다 낮게 */
+    double ema;               /* 특징 저역 통과 계수 (0~1, 클수록 새 값 비중) */
+
+    double led_on, led_idle;
+} LampParams;
+
+void lamp_params_default(LampParams *p);
+/* 이름으로 파라미터 설정 ("p_lo", "min1" 등). 0이면 성공 */
+int  lamp_param_set(LampParams *p, const char *name, double value);
+void lamp_params_print(const LampParams *p, void (*out)(const char *line, void *ctx), void *ctx);
+
+/* ---------- 특징 ---------- */
+typedef struct {
+    int   valid;
+    float palm_px, palm_ratio, pinch_ratio, occlusion;
+    float work_x, work_y, center_x, center_y;
+    int   in_view;
+} HandFeat;
+
+void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFeat *out);
+
+/* ---------- L2 관절 ---------- */
+typedef struct {
+    double cmd[LAMP_NJ], vel[LAMP_NJ], goal[LAMP_NJ];
+    int64_t hist_t[LAMP_HIST];
+    double  hist_q[LAMP_HIST][LAMP_NJ];
+    int     hist_n, hist_i;
+} Joints;
+
+void joints_init(Joints *j, const LampParams *p);
+void joints_set_goal(Joints *j, const LampParams *p, int i, double deg);
+void joints_step(Joints *j, const LampParams *p, double dt, int64_t now_ms);
+/* t_ms 시점의 명령 각도 (기록에서 찾음) */
+void joints_at(const Joints *j, int64_t t_ms, double q[LAMP_NJ]);
+
+/* ---------- L4 + L3 제어 ---------- */
+typedef enum { ST_IDLE = 0, ST_TRACK, ST_HOLD, ST_SAFE } LampState;
+
+typedef struct {
+    double cmd[LAMP_NJ];
+    int    led;
+    int    state;
+    HandFeat feat;            /* 이번 주기에 쓴 손 특징 (기록용) */
+    double yaw_eff_t, pit_eff_t, yaw_pref;
+    int    dist_active, occ_count;
+    double occ_f, palm_f, behind_f;
+    int64_t latency_ms;
+} LampOutput;
+
+typedef struct {
+    LampParams p;
+    Joints     j;
+    LampState  st;
+
+    VisionFrame fr;           /* 마지막 프레임 */
+    int     have_frame, new_frame;
+    int64_t last_frame_ms, last_seen_ms;
+
+    int     pinch;            /* 핀치 히스테리시스 상태 */
+    float   prev_cx, prev_cy; int has_prev;
+
+    /* L3a: 목표 방향 (헤드 + 몸통 환산, 홈 기준 도) */
+    int     aim_valid;
+    double  yaw_eff_t, pit_eff_t;
+    double  hist_yaw[32], hist_pit[32]; int hist_n, hist_i;   /* 손 멈춤 판정용 */
+
+    /* L3b */
+    double  palm_f, occ_f, behind_f; int feat_init;
+    int     move_count;
+    int     homing;           /* 종료 복귀 중: 상태 머신을 건너뛰고 홈으로만 */
+    int     dist_active, dist_count;
+    int     occ_count;
+    double  yaw_pref;         /* 원하는 헤드 요 (도). 0이면 바로 위에서, 아니면 옆에서 봄 */
+
+    HandFeat feat;
+    int64_t latency_ms;
+    int     led;
+} LampCtrl;
+
+void lamp_init(LampCtrl *c, const LampParams *p, int64_t now_ms);
+void lamp_on_frame(LampCtrl *c, const VisionFrame *f, int64_t now_ms);
+void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *out);
+/* 종료: 홈을 목표로. 이후 lamp_step을 몇 번 더 불러 천천히 복귀 */
+void lamp_go_home(LampCtrl *c);
+
+const char *lamp_state_name(int st);
+
+#endif
