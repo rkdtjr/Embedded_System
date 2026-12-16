@@ -82,6 +82,48 @@ void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFea
     for (int i = 0; i < 5; i++) { cx += q[PALM_PTS[i]].x; cy += q[PALM_PTS[i]].y; }
     o->center_x = cx / 5;  o->center_y = cy / 5;
 
+    /* 손 넓이: 21점 볼록 껍질 (단조 사슬). 손바닥 넓이: 다각형, 부호로 도는 방향 */
+    {
+        int idx[LAMP_NLM], hull[2 * LAMP_NLM], k = 0;
+        for (int i = 0; i < LAMP_NLM; i++) idx[i] = i;
+        for (int i = 1; i < LAMP_NLM; i++)                  /* x, y 순 정렬 (삽입) */
+            for (int j = i; j > 0 && (q[idx[j]].x < q[idx[j - 1]].x ||
+                                      (q[idx[j]].x == q[idx[j - 1]].x && q[idx[j]].y < q[idx[j - 1]].y)); j--) {
+                int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t;
+            }
+        for (int pass = 0; pass < 2; pass++) {
+            int start = k;
+            for (int n = 0; n < LAMP_NLM; n++) {
+                Lm c = q[idx[pass ? LAMP_NLM - 1 - n : n]];
+                while (k >= start + 2) {
+                    Lm a = q[hull[k - 2]], b = q[hull[k - 1]];
+                    if ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0) break;
+                    k--;
+                }
+                hull[k++] = idx[pass ? LAMP_NLM - 1 - n : n];
+            }
+            k--;                                              /* 끝점은 다음 사슬의 시작 */
+        }
+        float ha = 0;
+        for (int i = 0; i < k; i++) {
+            Lm a = q[hull[i]], b = q[hull[(i + 1) % k]];
+            ha += a.x * b.y - b.x * a.y;
+        }
+        float pa = 0;
+        for (int i = 0; i < NPOLY; i++) {
+            Lm a = q[PALM_POLY[i]], b = q[PALM_POLY[(i + 1) % NPOLY]];
+            pa += a.x * b.y - b.x * a.y;
+        }
+        ha = 0.5f * fabsf(ha);  pa = 0.5f * pa;
+        o->hand_area = ha / ((float)h * h);
+        o->palm_area = fabsf(pa) / ((float)h * h);
+        /* 실제 오른손이 손바닥을 카메라로 향하면 (y 아래 방향 좌표에서) 다각형이 음의 방향으로 돈다.
+         * 좌표는 반전하지 않은 원본이라 MediaPipe 표시('L'/'R', 거울 영상 기준)는 실제와 반대: 'L'이 실제 오른손. */
+        float hs = (hd->side == 'L' ? 1.0f : -1.0f) * (float)p->palm_sign;
+        if (fabsf(pa) < 0.2f * palm * palm) o->palm_up = -1;
+        else o->palm_up = pa * hs < 0 ? 1 : 0;
+    }
+
     for (int i = 0; i < 5; i++) {
         Lm m = q[PALM_PTS[i]];
         if (m.x >= 0 && m.x < w && m.y >= 0 && m.y < h) o->in_view++;

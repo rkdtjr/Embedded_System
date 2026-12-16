@@ -86,7 +86,9 @@ typedef struct {
     double work_r, finger_w, z_margin, occ_trigger, occ_goal, occ_confirm;
     double still_deg, still_frames, side_deg, behind_deg;
     double side_sign;         /* 옆보기 방향 부호. 시뮬 +1, 실물은 반대(-1): 오른손이면 왼쪽에서 비추도록 */
-    double light_mode;        /* 1: 손 벡터에 수직인 평면 위, 2: 가림이 최소인 곳을 찾아감 (둘 다 옆보기·가림 판단 대신) */
+    double light_mode;        /* 1: 손 벡터에 수직인 평면 위, 2: 가림이 최소인 곳을 찾아감,
+                                 3: 손바닥이 보이면 손바닥 면적 최대(수직), 아니면 손 면적 최소 (모두 옆보기·가림 판단 대신) */
+    double palm_sign;         /* 손바닥/손등 판단 부호. 반대로 나오면 -1 (MediaPipe 왼손/오른손 표시는 거울 영상 기준) */
     double light_step_deg;    /* light_mode 2: 한 번에 옮겨 보는 각 */
     double light_occ_on, light_occ_off;   /* light_mode 2: 가림이 이보다 크면 찾기 시작, 이보다 작아지면 그만 */
     double light_bias_deg;    /* light_mode: 손 벡터가 책상과 이루는 각의 최솟값 (0: 평평한 손이면 바로 위) */
@@ -116,6 +118,9 @@ typedef struct {
     int   in_view;
     float tilt_deg;   /* 손바닥 -> 작업 지점이 카메라에서 멀어지는 각 (도, +: 손끝이 더 멂). has_z일 때만 */
     int   has_z;      /* 깊이(z)가 있는 추적기인가 (MediaPipe 1, 팀 릴리즈 모델 0) */
+    float hand_area;  /* 손 21점 볼록 껍질 넓이 / 화면 높이^2 */
+    float palm_area;  /* 손바닥 다각형(손목, 엄지 뿌리, 손가락 뿌리 4개) 넓이 / 화면 높이^2 */
+    int   palm_up;    /* 1: 손바닥이 카메라 쪽, 0: 손등, -1: 옆으로 섬(판단 안 함) */
 } HandFeat;
 
 void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFeat *out);
@@ -193,6 +198,7 @@ typedef struct {
     int     seek_st, seek_tried, seek_n, occ_wi, occ_wn;
     double  seek_dir, seek_best_pref, seek_best_j, seek_acc, seek_yaw0, seek_pit0;
     int64_t seek_t0, seek_cool_ms;
+    int     seek_done, seek_palm;   /* light_mode 3: 이 자리에서 찾기를 마쳤나, 찾기를 시작할 때 손바닥/손등 */
     float   occ_win[16];      /* 손이 멈춰 있는 동안의 최근 가림 (평균으로 시작 판단) */
 
     HandFeat feat;
