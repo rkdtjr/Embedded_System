@@ -249,7 +249,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--light-axis", choices=["normal", "radial", "ulnar", "radial-thumb"],
                         default="normal",
                         help="image2d light side: palm normal, little-to-index MCP, its reverse, "
-                             "or that blended equally with little MCP to thumb tip")
+                             "or the finger-MCP line blended equally with its little-MCP foot to thumb MCP")
     parser.add_argument("--target-dist-mm", type=float, help="Default 336 in image2d, 210 in world4axis")
     parser.add_argument("--distance-tolerance-mm", type=float, default=20.)
     parser.add_argument("--work-offset-palm-mm", type=float, default=45.0)

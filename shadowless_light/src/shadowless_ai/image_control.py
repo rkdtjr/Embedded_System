@@ -50,7 +50,9 @@ def light_axis_camera(det: HandDetection, axis: str) -> np.ndarray | None:
 
     normal: palm-facing normal (needs handedness).
     radial / ulnar: little-finger MCP to index MCP or the reverse.
-    radial-thumb: equal blend of little-finger MCP to index MCP and to thumb tip.
+    radial-thumb: equal blend of the least-squares line through the four finger
+    MCPs (little to index) and the vector from the little MCP, projected onto
+    that line, to the thumb MCP.
     Point differences need no handedness.
     """
     if axis == "normal":
@@ -61,14 +63,37 @@ def light_axis_camera(det: HandDetection, axis: str) -> np.ndarray | None:
     return _combine_axis(pts, axis)
 
 
+FINGER_MCPS = (5, 9, 13, 17)
+THUMB_MCP = 2
+
+
 def _axis_joints(axis: str) -> tuple[int, ...]:
-    return (17, 5, 4) if axis == "radial-thumb" else (17, 5)
+    return FINGER_MCPS + (THUMB_MCP,) if axis == "radial-thumb" else (17, 5)
+
+
+def _knuckle_line(pts) -> tuple[np.ndarray, np.ndarray] | None:
+    """Least-squares line through the finger MCPs, oriented little to index."""
+    mcps = np.array([pts[i] for i in FINGER_MCPS], dtype=np.float64)
+    centre = mcps.mean(0)
+    _, spread, vt = np.linalg.svd(mcps - centre)
+    if not math.isfinite(spread[0]) or spread[0] < 1e-6:
+        return None
+    line = vt[0]
+    return centre, (line if line @ (mcps[0] - mcps[-1]) >= 0 else -line)
 
 
 def _combine_axis(pts, axis: str) -> np.ndarray | None:
+    if axis == "radial-thumb":
+        fit = _knuckle_line(pts)
+        if fit is None:
+            return None
+        centre, line = fit
+        foot = centre + float((np.asarray(pts[17], dtype=np.float64) - centre) @ line) * line
+        parts = (line, np.asarray(pts[THUMB_MCP], dtype=np.float64) - foot)
+    else:
+        parts = (np.asarray(pts[5] - pts[17], dtype=np.float64),)
     span = np.zeros(3)
-    for tip in _axis_joints(axis)[1:]:
-        part = np.asarray(pts[tip] - pts[17], dtype=np.float64)
+    for part in parts:
         length = float(np.linalg.norm(part))
         if not math.isfinite(length) or length < 1e-6:
             return None

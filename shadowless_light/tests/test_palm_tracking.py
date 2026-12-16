@@ -83,13 +83,23 @@ class TestPalmTracking(unittest.TestCase):
             self.assertIsNone(controller.light_axis)
             np.testing.assert_array_equal(held, q)
 
-    def test_radial_thumb_blends_index_and_thumb(self):
+    def test_radial_thumb_uses_knuckle_line_and_thumb_mcp(self):
         pts = np.zeros((21, 3))
-        pts[17], pts[5], pts[4] = [-.04, 0., 0.], [.04, 0., 0.], [-.04, .08, 0.]
+        # Middle and ring MCPs sit off the index-little chord; the fitted line
+        # stays along +x but passes 5 mm higher, so the little MCP's foot does too.
+        pts[[17, 13, 9, 5]] = [[-.04, 0., 0.], [-.013, .01, 0.], [.013, .01, 0.], [.04, 0., 0.]]
+        pts[2] = [-.04, .085, 0.]
+        pts[4] = [.5, -.5, .5]  # thumb tip is ignored
         det = HandDetection(np.zeros(4), .9, None, None, pts, None)
         np.testing.assert_allclose(light_axis_camera(det, "radial-thumb"),
-                                   np.array([1., 1., 0.]) / math.sqrt(2.))
+                                   np.array([1., 1., 0.]) / math.sqrt(2.), atol=1e-9)
         np.testing.assert_allclose(light_axis_camera(det, "ulnar"), [-1., 0., 0.])
+        # Reversed point order still orients the line from little to index.
+        flipped = pts.copy()
+        flipped[:, 0] *= -1.
+        det = HandDetection(np.zeros(4), .9, None, None, flipped, None)
+        np.testing.assert_allclose(light_axis_camera(det, "radial-thumb"),
+                                   np.array([-1., 1., 0.]) / math.sqrt(2.), atol=1e-9)
 
     def test_radial_axis_needs_no_handedness(self):
         size, focal = (640, 360), 180 / math.tan(math.radians(CAMERA_FOVY_DEG) / 2)
