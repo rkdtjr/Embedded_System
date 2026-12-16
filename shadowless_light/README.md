@@ -59,7 +59,7 @@ gcc -O2 -Wall -o shadowless_ctrl shadowless_ctrl.c shadowless_control.c -lwiring
 
 ```bash
 # 터미널 1 (Arduino IDE 시리얼 모니터는 닫아 둘 것)
-./shadowless_ctrl --target-dist-mm 336 --max-speed-deg-s 45 --camera-yaw-deg 180
+./shadowless_ctrl --target-dist-mm 320 --max-speed-deg-s 45 --camera-yaw-deg 180
 # 터미널 2
 PYTHONPATH=src .venv/bin/python -m shadowless_ai.run --detector <yolo_ncnn> --pose <pose.onnx> --align --smooth-rotation
 ```

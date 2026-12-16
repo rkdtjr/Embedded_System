@@ -112,7 +112,7 @@ static void rot_z(double rad, double R[9]) {
 
 SlControllerConfig sl_default_config(void) {
     SlControllerConfig cfg;
-    cfg.target_mm = 336.0;
+    cfg.target_mm = 320.0;
     cfg.tolerance_mm = 20.0;
     cfg.speed_deg_s = SPEED_LIMIT_DEG_S;
     cfg.camera_yaw_deg = 180.0;

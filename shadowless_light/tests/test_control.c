@@ -98,8 +98,8 @@ static void test_distance_guards_and_dropout(void) {
     sl_controller_init(&cropped, &cfg);
     double qa[4], qb[4];
     for (int k = 0; k < 10; k++) {
-        SlObservation oa = make_obs(320, 180, 336.0, false, false, 0, 0, 0);
-        SlObservation ob = make_obs(320, 180, 336.0, true,  false, 0, 0, 0);
+        SlObservation oa = make_obs(320, 180, 320.0, false, false, 0, 0, 0);
+        SlObservation ob = make_obs(320, 180, 320.0, true,  false, 0, 0, 0);
         sl_controller_step(&steady,  &oa, k * 0.05, qa);
         sl_controller_step(&cropped, &ob, k * 0.05, qb);
     }
