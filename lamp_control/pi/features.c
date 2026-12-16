@@ -186,5 +186,33 @@ void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFea
         }
     }
     o->occlusion = (float)hit / (float)total;
+
+    /* 작업 영역 덮임 (light_mode 4): 깊이를 보지 않고, 화면에서 손이 작업 영역 위에 있으면 덮인 것으로 본다.
+     * 카메라와 LED가 붙어 있어서 카메라에서 덮여 보이면 빛도 막힌다. */
+    {
+        float cxa = mx + (float)p->light_ahead * palm * dx, cya = my + (float)p->light_ahead * palm * dy;
+        float R2 = (float)p->light_r * palm;
+        int tot = 0, hit2 = 0;
+        float sx_sum = 0;
+        for (int ring = 0; ring <= 4; ring++) {
+            int n = ring == 0 ? 1 : 6 * ring;
+            float r = R2 * ring / 4.0f;
+            for (int k = 0; k < n; k++) {
+                float ang = 6.2831853f * k / n;
+                float sx = cxa + r * cosf(ang), sy = cya + r * sinf(ang);
+                int blocked = in_poly(sx, sy, hd);
+                for (int c = 0; c < NCONN && !blocked; c++) {
+                    int i0 = CONN[c][0], i1 = CONN[c][1];
+                    if ((i0 == 3 && i1 == 4) || (i0 == 7 && i1 == 8)) continue;   /* 집는 두 손가락 끝마디는 도구 */
+                    if (seg_dist(sx, sy, q[i0], q[i1]) < rad) blocked = 1;
+                }
+                if (blocked) { hit2++;  sx_sum += sx - cxa; }
+                tot++;
+            }
+        }
+        o->cover = (float)hit2 / (float)tot;
+        o->cover_dx = (hit2 && R2 > 1e-3f) ? sx_sum / hit2 / R2 : 0.0f;
+        o->cover_x = cxa;  o->cover_y = cya;
+    }
     o->valid = 1;
 }

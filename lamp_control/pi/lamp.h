@@ -88,6 +88,21 @@ typedef struct {
     double side_sign;         /* 옆보기 방향 부호. 시뮬 +1, 실물은 반대(-1): 오른손이면 왼쪽에서 비추도록 */
     double light_mode;        /* 1: 손 벡터에 수직인 평면 위, 2: 가림이 최소인 곳을 찾아감,
                                  3: 검지 뿌리(5)와 새끼 뿌리(17)가 일직선으로 겹쳐 보이는 곳을 찾아감 (모두 옆보기·가림 판단 대신) */
+    /* light_mode 4: 작업 영역 덮임. 작업 영역 = 핀치에서 검지 방향으로 light_ahead x 손바닥 앞, 반지름 light_r x 손바닥.
+     * 화면에서 손(손바닥 다각형 + 손가락 뼈, 집는 두 손가락 끝마디 제외)이 덮은 비율(cover)과
+     * 덮인 부분이 좌우 어느 쪽에 치우쳤는지(cover_dx)를 보고, 카메라를 반대쪽으로 한 번에 옮긴다. */
+    double light_ahead, light_r;
+    double cover_on, cover_off;        /* 이보다 많이 덮이면 시작 / 이보다 적으면 충분 (멈춤) */
+    double cover_frames;               /* cover_on을 넘는 프레임이 이만큼 이어져야 시작 */
+    double cover_gain;                 /* 한 번에 옮기는 각 = cover_gain x 덮임 (도), [cover_min_step, cover_max_step] */
+    double cover_min_step, cover_max_step;
+    /* 안전 */
+    double edge_px;                    /* 작업 지점이 화면 가장자리 이 안쪽에 없으면 손바닥 중심을 대신 조준 (0: 끔) */
+    double stall_ms, stall_deg, stall_px;   /* stall_ms 동안 헤드 명령이 stall_deg 넘게 움직였는데 손이 화면에서 stall_px
+                                               안쪽만 움직이고 가운데서 떨어져 있으면 모터가 안 따라오는 것: FAULT (0: 끔) */
+    double idle_base_home;             /* 1: 손을 오래 놓치면 받침도 홈으로 */
+    double relief_fwd_max;
+    double start_home_ms;              /* 시작할 때 모든 서보를 홈(90)에 두고 이만큼 기다린 뒤 추적 시작 */             /* 헤드 피치 여유 때문에 팔이 앞으로 숙일 수 있는 최대 (홈에서 도) */
     double line_b;            /* light_mode 3: 검지 뿌리(5)와 일직선으로 맞출 점 (17 새끼 뿌리, 9 중지 뿌리) */
     double palm_sign;         /* 손바닥/손등 판단 부호. 반대로 나오면 -1 (MediaPipe 왼손/오른손 표시는 거울 영상 기준) */
     double light_step_deg;    /* light_mode 2: 한 번에 옮겨 보는 각 */
@@ -122,6 +137,7 @@ typedef struct {
     float hand_area;  /* 손 21점 볼록 껍질 넓이 / 화면 높이^2 */
     float palm_area;  /* 손바닥 다각형(손목, 엄지 뿌리, 손가락 뿌리 4개) 넓이 / 화면 높이^2 */
     int   palm_up;    /* 1: 손바닥이 카메라 쪽, 0: 손등, -1: 옆으로 섬(판단 안 함) */
+    float cover, cover_dx, cover_x, cover_y;   /* light_mode 4: 작업 영역 덮임 비율, 덮인 쪽(-1 왼쪽 ~ +1 오른쪽), 작업 영역 중심 */
     float line_ratio; /* 화면 속 검지 뿌리(5)-새끼 뿌리(17)의 좌우 거리 x1.4 / 손바닥 길이. 0이면 좌우로 겹침
                          (받침은 카메라를 좌우로만 옮겨서 위아래 차이는 보지 않음) */
 } HandFeat;
@@ -143,7 +159,7 @@ void joints_step(Joints *j, const LampParams *p, double dt, int64_t now_ms);
 void joints_at(const Joints *j, int64_t t_ms, double q[LAMP_NJ]);
 
 /* ---------- L4 + L3 제어 ---------- */
-typedef enum { ST_IDLE = 0, ST_TRACK, ST_HOLD, ST_SAFE } LampState;
+typedef enum { ST_IDLE = 0, ST_TRACK, ST_HOLD, ST_SAFE, ST_FAULT } LampState;   /* FAULT: 모터가 명령을 안 따라옴 -> 멈춤 */
 
 typedef struct {
     double cmd[LAMP_NJ];
@@ -152,7 +168,7 @@ typedef struct {
     HandFeat feat;            /* 이번 주기에 쓴 손 특징 (기록용) */
     double yaw_eff_t, pit_eff_t, yaw_pref;
     int    dist_active, occ_count;
-    double occ_f, palm_f, behind_f, tilt_f;
+    double occ_f, palm_f, behind_f, tilt_f, cov_f, cv_sign;
     int64_t latency_ms;
 } LampOutput;
 
@@ -201,7 +217,16 @@ typedef struct {
     int     seek_st, seek_tried, seek_n, occ_wi, occ_wn;
     double  seek_dir, seek_best_pref, seek_best_j, seek_acc, seek_yaw0, seek_pit0;
     int64_t seek_t0, seek_cool_ms;
-    int     seek_done, seek_palm;   /* light_mode 3: 이 자리에서 찾기를 마쳤나, 찾기를 시작할 때 손바닥/손등 */
+    int     seek_done, seek_palm;
+    /* light_mode 4 */
+    int     cv_st, cv_hits, cv_n, cv_moves, cv_flipped, cv_init;
+    double  cv_sign, cv_dir, cv_j0, cv_pref0, cv_acc, cv_mag, cv_best_pref, cv_best_j, cov_f, cdx_f;
+    int64_t cv_t0, cv_cool_ms;
+    /* 모터 안 따라옴 감지 */
+    int     fault;
+    int64_t start_until_ms;
+    int64_t sl_t0;
+    double  sl_cmd, sl_y, sl_p, sl_x0, sl_y0, sl_xmin, sl_xmax, sl_ymin, sl_ymax, sl_off;   /* light_mode 3: 이 자리에서 찾기를 마쳤나, 찾기를 시작할 때 손바닥/손등 */
     float   occ_win[16];      /* 손이 멈춰 있는 동안의 최근 가림 (평균으로 시작 판단) */
 
     HandFeat feat;

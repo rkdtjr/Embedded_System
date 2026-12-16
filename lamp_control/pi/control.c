@@ -29,8 +29,8 @@ static double sgn(double v) { return v > 0 ? 1.0 : (v < 0 ? -1.0 : 0.0); }
 
 const char *lamp_state_name(int st)
 {
-    static const char *N[] = { "IDLE", "TRACK", "HOLD", "SAFE" };
-    return (st >= 0 && st <= 3) ? N[st] : "?";
+    static const char *N[] = { "IDLE", "TRACK", "HOLD", "SAFE", "FAULT" };
+    return (st >= 0 && st <= 4) ? N[st] : "?";
 }
 
 /* ---------- 환산 각도 ---------- */
@@ -64,6 +64,8 @@ void lamp_init(LampCtrl *c, const LampParams *p, int64_t now_ms)
     c->st = ST_IDLE;
     c->last_frame_ms = now_ms;
     c->led = (int)p->led_idle;
+    c->start_until_ms = now_ms + (int64_t)p->start_home_ms;   /* 시작: 홈(90)에서 기다림 */
+    c->cv_sign = 1.0;
 }
 
 void lamp_on_frame(LampCtrl *c, const VisionFrame *f, int64_t now_ms)
@@ -285,6 +287,85 @@ static void side_default(LampCtrl *c, const HandFeat *ft)
     c->yaw_pref = -c->side_dir * p->yaw_sign * p->side_default_deg;
 }
 
+/* ---------- light_mode 4: 작업 영역 덮임 -> 덮인 쪽의 반대로 한 번에 ----------
+ * 손은 작업 영역보다 카메라에 가깝다. 카메라를 옆으로 옮기면 가까운 손이 작업 영역보다 많이 밀린다(시차).
+ * 그래서 손이 작업 영역의 오른쪽을 덮으면 카메라를 왼쪽으로 옮겨 손을 오른쪽 밖으로 밀어낸다.
+ *   yaw_pref 변화와 화면 좌우의 관계는 실물에서 배운다 (cv_sign: 옮겼더니 더 덮이면 뒤집고 기억).
+ *   충분히 덜 덮이면(cover_off) 그 자리에 머문다. 다시 덮일 때까지 움직이지 않는다. */
+#define CV_SETTLE_MS 500
+#define CV_MEAS_N    8
+
+static void cover_go(LampCtrl *c, double pref, int64_t t)
+{
+    const LampParams *p = &c->p;
+    c->yaw_pref = clampd(pref, -p->light_max_deg, p->light_max_deg);
+    c->light_goto = 1;  c->cv_st = 1;  c->cv_t0 = t;  c->cv_moves++;
+}
+
+static void cover_done(LampCtrl *c, int64_t t)
+{
+    c->cv_st = 0;  c->cv_hits = 0;  c->cv_cool_ms = t + 1000;
+}
+
+/* camera_dir(+1: 화면 오른쪽으로)만큼 mag도 옮길 때의 yaw_pref 변화.
+ * 실물 기준 추정(side_sign, yaw_sign)에 배운 부호 cv_sign을 곱한다. */
+static double cover_dpref(const LampCtrl *c, double camera_dir, double mag)
+{
+    const LampParams *p = &c->p;
+    return -camera_dir * p->side_sign * p->yaw_sign * c->cv_sign * mag;
+}
+
+static void cover_update(LampCtrl *c, const HandFeat *ft, int64_t t)
+{
+    const LampParams *p = &c->p;
+    if (!c->cv_init) { c->cov_f = ft->cover;  c->cdx_f = ft->cover_dx;  c->cv_init = 1; }
+    else {
+        c->cov_f += 0.4 * (ft->cover - c->cov_f);
+        if (ft->cover > 0) c->cdx_f += 0.4 * (ft->cover_dx - c->cdx_f);
+    }
+    switch (c->cv_st) {
+    case 0: {
+        c->cv_hits = ft->cover > p->cover_on ? c->cv_hits + 1 : 0;
+        if (c->cv_hits < p->cover_frames || t < c->cv_cool_ms) break;
+        double d = fabs(c->cdx_f) > 0.05 ? -sgn(c->cdx_f) : (c->cv_dir != 0 ? c->cv_dir : 1.0);
+        c->cv_dir = d;
+        c->cv_j0 = c->cov_f;  c->cv_pref0 = c->yaw_pref;  c->cv_moves = 0;  c->cv_flipped = 0;
+        c->cv_best_pref = c->yaw_pref;  c->cv_best_j = c->cov_f;
+        c->cv_mag = clampd(p->cover_gain * c->cov_f, p->cover_min_step, p->cover_max_step);
+        cover_go(c, c->yaw_pref + cover_dpref(c, d, c->cv_mag), t);
+        break;
+    }
+    case 1:   /* 옮기는 중: 헤드가 새 자리에 오거나 시간이 지나면 잰다 */
+        if (t - c->cv_t0 >= CV_SETTLE_MS && (!c->light_goto || t - c->cv_t0 > 2000)) {
+            c->cv_st = 2;  c->cv_acc = 0;  c->cv_n = 0;
+        }
+        break;
+    case 2: {
+        c->cv_acc += ft->cover;
+        if (++c->cv_n < CV_MEAS_N) break;
+        double j = c->cv_acc / c->cv_n;
+        if (j < c->cv_best_j) { c->cv_best_j = j;  c->cv_best_pref = c->yaw_pref; }
+        if (j <= p->cover_off) { cover_done(c, t); break; }                 /* 충분: 머묾 */
+        int at_limit = fabs(c->yaw_pref) >= p->light_max_deg - 1e-6;
+        if (j < c->cv_j0 - 0.02) {                                           /* 나아짐: 같은 쪽으로 남은 만큼 */
+            if (c->cv_moves >= 4 || at_limit) { cover_done(c, t); break; }
+            c->cv_j0 = j;
+            c->cv_mag = clampd(p->cover_gain * j, p->cover_min_step, p->cover_max_step);
+            cover_go(c, c->yaw_pref + cover_dpref(c, c->cv_dir, c->cv_mag), t);
+        } else if (!c->cv_flipped) {                                         /* 그대로이거나 나빠짐: 반대쪽 */
+            if (j > c->cv_j0 + 0.02) c->cv_sign = -c->cv_sign;              /* 확실히 나빠졌으면 부호를 배움 */
+            else c->cv_dir = -c->cv_dir;
+            c->cv_flipped = 1;
+            cover_go(c, c->cv_pref0 + cover_dpref(c, c->cv_dir, c->cv_mag), t);
+        } else {                                                             /* 양쪽 다 안 됨: 가장 좋았던 곳 */
+            if (fabs(c->yaw_pref - c->cv_best_pref) > 1e-6) { c->yaw_pref = c->cv_best_pref;  c->light_goto = 1; }
+            cover_done(c, t);
+        }
+        break;
+    }
+    }
+}
+
 static void track_frame(LampCtrl *c, const HandFeat *ft)
 {
     const LampParams *p = &c->p;
@@ -296,6 +377,10 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
      * 두면 손목이 잘리므로, 손을 화면에 더 남긴다. LED는 퍼짐이 넓어 빛은 작업 지점에 충분히 닿는다. */
     double ax = ft->work_x + p->aim_blend * (ft->center_x - ft->work_x);
     double ay = ft->work_y + p->aim_blend * (ft->center_y - ft->work_y);
+    if (p->edge_px > 0 && (ft->work_x < p->edge_px || ft->work_x > f->w - p->edge_px
+                           || ft->work_y < p->edge_px || ft->work_y > f->h - p->edge_px)) {
+        ax = ft->center_x;  ay = ft->center_y;   /* 작업 지점이 화면 가장자리로 튐: 쫓지 않고 손바닥 중심을 봄 */
+    }
     double ex = atan((ax - f->w / 2.0) / fpx) * DEG;
     double ey = atan((ay - f->h / 2.0) / fpx) * DEG;
     if (fabs(ex) < p->aim_deadband_deg) ex = 0;
@@ -319,6 +404,28 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
         c->pit_eff_t = clampd(c->pit_eff_t, hp0 + fmin(a0, a1), hp1 + fmax(a0, a1));
     }
     c->aim_valid = 1;
+
+    /* 모터가 명령을 안 따라오는지: stall_ms 동안 헤드 명령은 많이 움직였는데 손은 화면에서 거의 그대로이고
+     * 가운데서 떨어져 있으면(따라왔다면 가운데로 왔어야) FAULT. 서보 전원이 꺼지거나 선이 빠진 경우. */
+    if (p->stall_ms > 0) {
+        double cy = c->j.cmd[J_HYAW], cp = c->j.cmd[J_HPIT];
+        double off = hypot(ax - f->w / 2.0, ay - f->h / 2.0);
+        if (c->sl_t0 == 0) {
+            c->sl_t0 = f->t_cap_ms;  c->sl_cmd = 0;  c->sl_y = cy;  c->sl_p = cp;
+            c->sl_xmin = c->sl_xmax = ax;  c->sl_ymin = c->sl_ymax = ay;  c->sl_off = off;
+        } else {
+            c->sl_cmd += fabs(cy - c->sl_y) + fabs(cp - c->sl_p);  c->sl_y = cy;  c->sl_p = cp;
+            c->sl_xmin = fmin(c->sl_xmin, ax);  c->sl_xmax = fmax(c->sl_xmax, ax);
+            c->sl_ymin = fmin(c->sl_ymin, ay);  c->sl_ymax = fmax(c->sl_ymax, ay);
+            c->sl_off = fmin(c->sl_off, off);
+            if (f->t_cap_ms - c->sl_t0 >= (int64_t)p->stall_ms) {
+                if (c->sl_cmd > p->stall_deg && c->sl_xmax - c->sl_xmin < p->stall_px
+                    && c->sl_ymax - c->sl_ymin < p->stall_px && c->sl_off > 50.0)
+                    c->fault = 1;
+                c->sl_t0 = 0;
+            }
+        }
+    }
 
     c->hist_yaw[c->hist_i] = c->yaw_eff_t;
     c->hist_pit[c->hist_i] = c->pit_eff_t;
@@ -412,6 +519,7 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
 
     /* L3b 가림: 손이 멈춘 채로 (2D 가림 또는 뒤에서 보기)가 이어지면 손 반대쪽 옆에서 보도록 */
     int still = hand_still(c);
+    if (p->light_mode > 3.5) { cover_update(c, ft, f->t_cap_ms); return; }          /* 4 */
     if (p->light_mode > 1.5) { seek_update(c, ft, still, f->t_cap_ms); return; }   /* 2, 3 */
     if (p->light_mode > 0) { light_update(c, ft, still); return; }
     int occluded = c->occ_f > p->occ_trigger || c->behind_f > p->behind_deg;
@@ -471,6 +579,8 @@ static void track_tick(LampCtrl *c, double dt)
     if (fabs(ph) > p->pit_relief_deg) {
         double ex = ph - sgn(ph) * p->pit_relief_deg;
         rate_a = p->mid_follow_sign * p->k_off * 2.0 * ex / p->ka;
+        if (-p->arm_up_sign * rate_a > 0 && -p->arm_up_sign * (j->goal[J_ARM] - p->home[J_ARM]) >= p->relief_fwd_max)
+            rate_a = 0;                                       /* 헤드 피치 여유로는 relief_fwd_max 넘게 숙이지 않음 */
     } else if (c->dist_active && c->palm_f > 1e-3
                && !(p->light_mode > 2.5 && c->seek_st != 0 && c->palm_f > 0.25 && c->palm_f < 0.75)) {
         /* (모드 3 찾는 중에는 거리를 바꾸지 않음: 넓이 비교가 거리 변화에 흔들리지 않게. 아주 멀거나 가까우면 예외) */
@@ -495,9 +605,15 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
     const LampParams *p = &c->p;
     LampState prev = c->st;
 
-    if (c->homing) {
-        /* 종료 복귀: 인식과 상관없이 홈으로만 */
+    if (c->homing || now_ms < c->start_until_ms) {
+        /* 종료 복귀, 또는 시작 직후: 인식과 상관없이 홈(90)으로만 */
         c->st = ST_IDLE;
+        if (!c->homing)
+            for (int i = 0; i < LAMP_NJ; i++) joints_set_goal(&c->j, p, i, p->home[i]);
+    } else if (c->fault) {
+        if (prev != ST_FAULT)
+            for (int i = 0; i < LAMP_NJ; i++) c->j.goal[i] = c->j.cmd[i];   /* 모터가 안 따라옴: 그 자리에 멈춤 */
+        c->st = ST_FAULT;
     } else if (!c->have_frame || now_ms - c->last_frame_ms > p->t_stale_ms) {
         c->st = ST_SAFE;
     } else if (c->new_frame) {
@@ -521,6 +637,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
                 c->feat_init = 0;  c->hist_n = 0;  c->yaw_pref = 0.0;  c->move_count = 0;
                 c->shrink_lock = 0;  memset(c->palm_ht, 0, sizeof(c->palm_ht));  c->side_dir = 0;  c->light_set = 0;  c->light_goto = 0;
                 c->seek_st = 0;  c->occ_wn = 0;  c->seek_cool_ms = 0;  c->seek_done = 0;
+                c->cv_st = 0;  c->cv_hits = 0;  c->cv_init = 0;  c->cv_cool_ms = 0;  c->sl_t0 = 0;
                 c->app_lock = 0;  c->app_palm0 = 0;  c->side_hold = 0;  c->base_align = 0;
             }
             c->st = ST_TRACK;
@@ -554,6 +671,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
             joints_set_goal(&c->j, p, J_ARM, p->home[J_ARM] + p->arm_up_sign * (p->search_arm - p->home[J_ARM]));
             joints_set_goal(&c->j, p, J_HPIT, p->home[J_HPIT]);
             joints_set_goal(&c->j, p, J_HYAW, p->home[J_HYAW]);
+            if (p->idle_base_home > 0.5) joints_set_goal(&c->j, p, J_BASE, p->home[J_BASE]);
         }
         break;
     default:
@@ -571,6 +689,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
         o->yaw_eff_t = c->yaw_eff_t;  o->pit_eff_t = c->pit_eff_t;  o->yaw_pref = c->yaw_pref;
         o->dist_active = c->dist_active;  o->occ_count = c->occ_count;
         o->occ_f = c->occ_f;  o->palm_f = c->palm_f;  o->behind_f = c->behind_f;  o->tilt_f = c->tilt_f;
+        o->cov_f = c->cov_f;  o->cv_sign = c->cv_sign;
         o->latency_ms = c->latency_ms;
     }
 }

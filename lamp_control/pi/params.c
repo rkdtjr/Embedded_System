@@ -55,7 +55,10 @@ void lamp_params_default(LampParams *p)
     p->occ_trigger = 0.25;  p->occ_goal = 0.08;  p->occ_confirm = 10;
     p->still_deg = 4.0;  p->still_frames = 15;  p->side_deg = 25.0;  p->behind_deg = 22.0;  p->side_default_deg = 0.0;  p->side_sign = 1.0;
     p->light_mode = 0;  p->light_bias_deg = 0.0;  p->light_max_deg = 40.0;  p->light_hyst_deg = 10.0;
-    p->palm_sign = 1.0;  p->line_b = 17;  p->light_step_deg = 10.0;  p->light_occ_on = 0.15;  p->light_occ_off = 0.05;
+    p->palm_sign = 1.0;  p->line_b = 17;
+    p->light_ahead = 0.45;  p->light_r = 0.35;  p->cover_on = 0.05;  p->cover_off = 0.02;  p->cover_frames = 8;
+    p->cover_gain = 80.0;  p->cover_min_step = 15.0;  p->cover_max_step = 40.0;
+    p->edge_px = 0;  p->stall_ms = 0;  p->stall_deg = 40;  p->stall_px = 15;  p->idle_base_home = 0;  p->relief_fwd_max = 999;  p->start_home_ms = 0;  p->light_step_deg = 10.0;  p->light_occ_on = 0.15;  p->light_occ_off = 0.05;
 
     p->yaw_db_deg = 8.0;  p->k_off = 1.0;  p->pit_relief_deg = 40.0;
 
@@ -80,7 +83,9 @@ static const PEntry TABLE[] = {
     E(work_r), E(finger_w), E(z_margin), E(occ_trigger), E(occ_goal), E(occ_confirm),
     E(still_deg), E(still_frames), E(side_deg), E(behind_deg), E(side_default_deg), E(side_sign),
     E(light_mode), E(light_bias_deg), E(light_max_deg), E(light_hyst_deg),
-    E(palm_sign), E(line_b), E(light_step_deg), E(light_occ_on), E(light_occ_off),
+    E(palm_sign), E(line_b), E(light_ahead), E(light_r), E(cover_on), E(cover_off), E(cover_frames),
+    E(cover_gain), E(cover_min_step), E(cover_max_step), E(edge_px), E(stall_ms), E(stall_deg), E(stall_px),
+    E(idle_base_home), E(relief_fwd_max), E(start_home_ms), E(light_step_deg), E(light_occ_on), E(light_occ_off),
     E(yaw_db_deg), E(k_off), E(pit_relief_deg), E(body_vmax), E(ema), E(led_on), E(led_idle),
 };
 #undef E

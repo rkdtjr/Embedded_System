@@ -605,6 +605,102 @@ static void test_light_seek(void)
     CHECK(a.moves < 8 && b.moves < 10 && cc.moves < 10, "settles, no endless hunting (%d %d %d)", a.moves, b.moves, cc.moves);
 }
 
+/* ---------- 작업 영역 덮임 (light_mode 4) ----------
+ * 새끼손가락(18-20)을 작업 영역 위를 지나는 세로 막대로 둔다. 손은 작업 영역보다 카메라에 가까워서
+ * 카메라가 옆으로 가면 막대가 작업 영역보다 많이 밀린다(시차): 막대 위치 = b0 - 3 x side_true x P (P = 받침 - 90).
+ * (이 모형에서 받침 +는 카메라를 화면 왼쪽(side_true 1)으로 옮긴다. 제어기의 추정과 같은 방향)
+ * side_true가 제어기의 추정(side_sign)과 반대여도 한 번 옮겨 보고 부호를 배워 찾아야 한다. */
+typedef struct { double c0, c1, P, sign; int moves; } CovRes;
+
+static CovRes cover_run(double side_param, double side_true, double b0)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.k_dist = 0;  p.light_mode = 4;  p.side_sign = side_param;  p.pit_relief_deg = 999;
+    p.light_max_deg = 40;
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    memset(&o, 0, sizeof(o));
+    for (int i = 0; i < LAMP_NJ; i++) o.cmd[i] = p.home[i];
+    Hand hd;
+    VisionFrame f;
+    HandFeat ft;
+    make_hand(&hd, 320, 400, 2.0f);
+    features_compute(&hd, 640, 480, &p, &ft);
+    double ax0 = ft.work_x - 320, ay0 = ft.work_y - 400, palm = ft.palm_px;
+    double cx0 = ft.cover_x - 320, cy0 = ft.cover_y - 400;
+    double fpx = 240.0 / tan(p.fovy_deg / 2 * 3.14159265358979 / 180);
+    CovRes r;
+    memset(&r, 0, sizeof(r));
+    r.c0 = -1;
+    double last = 0, sum = 0;
+    int n = 0;
+    for (int k = 0; k < 50 * 40; k++) {
+        double cy = (o.cmd[J_HYAW] - 90) + 0.65 * (o.cmd[J_BASE] - 90);
+        double cp = (o.cmd[J_HPIT] - 90) + 1.0 * (o.cmd[J_ARM] - 90);
+        double px = 320 + fpx * tan((0 - cy) * 3.14159265358979 / 180);
+        double py = 240 + fpx * tan((0 - cp) * 3.14159265358979 / 180);
+        if (k % 2 == 0) {
+            double hx = px - ax0, hy = py - ay0;
+            make_hand(&hd, (float)hx, (float)hy, 2.0f);
+            double P = o.cmd[J_BASE] - 90;
+            double bx = hx + cx0 + b0 * palm - 3.0 * side_true * P;
+            for (int i = 18; i <= 20; i++) {          /* 18이 아래: 17-18 뼈가 작업 영역 밑으로 지나게 */
+                hd.p[i].x = (float)bx;
+                hd.p[i].y = (float)(hy + cy0 + (19 - i) * 0.6 * palm);
+            }
+            frame_with(&f, k, k * 20, &hd);
+            lamp_on_frame(&c, &f, k * 20);
+            if (k == 60) r.c0 = c.feat.cover;
+            if (k >= 50 * 36) { sum += c.feat.cover;  n++; }
+        }
+        lamp_step(&c, k * 20, 0.02, &o);
+        if (c.yaw_pref != last) { r.moves++;  last = c.yaw_pref; }
+    }
+    r.c1 = n ? sum / n : 1;  r.P = o.cmd[J_BASE] - 90;  r.sign = c.cv_sign;
+    return r;
+}
+
+static void test_light_cover(void)
+{
+    CovRes a = cover_run(1, 1, 0.1), b = cover_run(1, -1, 0.1), m = cover_run(1, 1, -0.1), w = cover_run(-1, 1, -0.1);
+    printf("  cover: right guess %.2f->%.2f base %+.0f (%d moves) | wrong guess %.2f->%.2f base %+.0f sign %+.0f (%d) |"
+           " other side %.2f->%.2f base %+.0f (%d) | other side wrong guess %.2f->%.2f (%d)\n",
+           a.c0, a.c1, a.P, a.moves, b.c0, b.c1, b.P, b.sign, b.moves, m.c0, m.c1, m.P, m.moves, w.c0, w.c1, w.moves);
+    CHECK(a.c0 > 0.05 && b.c0 > 0.05 && m.c0 > 0.05, "starts covered (%.2f %.2f %.2f)", a.c0, b.c0, m.c0);
+    CHECK(a.c1 < 0.03 && m.c1 < 0.03, "uncovers the work area (%.2f %.2f)", a.c1, m.c1);
+    CHECK(b.c1 < 0.03 && w.c1 < 0.03, "wrong first guess: learns the sign and still uncovers (%.2f %.2f)", b.c1, w.c1);
+    CHECK(a.moves <= 2 && m.moves <= 2, "right guess: one or two moves (%d %d)", a.moves, m.moves);
+    CHECK(fabs(a.P) >= 10, "moves visibly (base %+.0f)", a.P);
+    CHECK(b.moves <= 4 && w.moves <= 4, "wrong guess: settles (%d %d)", b.moves, w.moves);
+}
+
+/* ---------- 안전: 시작 홈, 모터 안 따라옴 ---------- */
+static void test_safety_start_stall(void)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.start_home_ms = 2000;  p.stall_ms = 1500;
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    Hand hd;
+    VisionFrame f;
+    make_hand(&hd, 520, 300, 2.0f);              /* 화면 오른쪽: 따라오면 가운데로 와야 함 */
+    int st_at_1s = -1, fault_ms = -1;
+    for (int k = 0; k < 50 * 8; k++) {
+        if (k % 2 == 0) { frame_with(&f, k, k * 20, &hd);  lamp_on_frame(&c, &f, k * 20); }   /* 화면은 그대로 (모터가 안 움직임) */
+        lamp_step(&c, k * 20, 0.02, &o);
+        if (k == 50) st_at_1s = o.state;
+        if (fault_ms < 0 && o.state == ST_FAULT) fault_ms = k * 20;
+    }
+    printf("  safety: state at 1 s %s (cmds %.0f %.0f %.0f %.0f) | motors not following -> FAULT at %d ms\n",
+           lamp_state_name(st_at_1s), o.cmd[0], o.cmd[1], o.cmd[2], o.cmd[3], fault_ms);
+    CHECK(st_at_1s == ST_IDLE, "start: stays at home before start_home_ms (%s)", lamp_state_name(st_at_1s));
+    CHECK(fault_ms > 2000 && fault_ms < 6000, "image does not follow commands: FAULT (%d ms)", fault_ms);
+}
+
 /* ---------- 5-17 일직선 찾기 (light_mode 3) ----------
  * 받침 P(= 받침 - 90)에서 손이 가로로 |sin(P - e)| 배로 보인다고 둔다: P = e에서 검지 뿌리와 새끼 뿌리가 겹침.
  * (make_hand는 손가락이 위, 5-17이 가로라 가로로 줄이면 5-17만 짧아지고 손바닥 길이 0-9는 그대로) */
@@ -745,6 +841,8 @@ int main(void)
     test_light_plane();
     test_light_seek();
     test_light_line();
+    test_light_cover();
+    test_safety_start_stall();
     test_calib();
     test_params();
     printf("%d/%d checks passed\n", checks - fails, checks);
