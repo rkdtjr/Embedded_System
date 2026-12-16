@@ -1,6 +1,7 @@
 """카메라 -> 손 추적 -> 출력 다듬기 -> C 제어기로 전송. 추적기를 골라서 쓴다.
 
-    python run_camera.py                              # 추천 설정 (hybrid + 출력 다듬기), Pi 카메라 -> C
+    python run_camera.py                              # 기본: 팀 릴리즈 모델(fpn) + 출력 다듬기, Pi 카메라 -> C
+    python run_camera.py --tracker hybrid             # MediaPipe 랜드마크 + 6점 모델 넘겨받기
     python run_camera.py --source 0 --show --mirror --no-send   # PC 웹캠으로 화면만 보기
     python run_camera.py --tracker mediapipe          # MediaPipe 그대로 (비교용)
     python run_camera.py --source video.mp4 --show    # 녹화 영상
@@ -77,7 +78,7 @@ def draw(bgr, hands, info):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tracker", choices=["mediapipe", "roi", "kp6", "hybrid"], default="hybrid",
+    ap.add_argument("--tracker", choices=["mediapipe", "roi", "kp6", "hybrid", "fpn"], default="fpn",
                     help="hybrid: 평소 roi(MediaPipe 랜드마크), 놓치면 같은 프레임에서 kp6가 넘겨받음")
     ap.add_argument("--fallback-presence", type=float, default=0.3)
     ap.add_argument("--model", default="models/hand_landmarker.task")
@@ -98,6 +99,9 @@ def main():
     w, h = map(int, (a.size or ("640x360" if a.source == "picam" else "640x480")).split("x"))
 
     def build(kind, presence):
+        if kind == "fpn":
+            from yolo_fpn import YoloFpnTracker   # 팀 릴리즈 webcam-hand-tracking-v1.0 (YOLO NCNN + FPN SimCC)
+            return YoloFpnTracker()
         if kind == "mediapipe":
             return make_tracker("mediapipe", a.model)
         if kind == "roi":
@@ -147,12 +151,12 @@ def main():
                     hands_draw = [dict(hd, points=[(w - 1 - x, y, z) for x, y, z in hd["points"]]) for hd in hands]
                 else:
                     hands_draw = hands
-                pr = "" if kind == "mediapipe" else f" p>={presence}"
+                pr = "" if kind in ("mediapipe", "fpn") else f" p>={presence}"
                 flag = ""
                 if hands:
                     flag = " hold" if hands[0].get("hold") else (" coarse" if hands[0].get("coarse") else "")
                 bgr = draw(bgr, hands_draw, f"{kind}{pr} {'HAND' if hands else '-'} {src}{flag} {ms:.0f}ms {fps:.0f}fps")
-                cv2.putText(bgr, "1 mediapipe  2 roi  3 kp6  4 hybrid  p presence  q quit", (8, h - 10),
+                cv2.putText(bgr, "1 mediapipe  2 roi  3 kp6  4 hybrid  5 fpn  p presence  q quit", (8, h - 10),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
                 cv2.imshow("hands", bgr)
                 if a.record:
@@ -173,7 +177,7 @@ def main():
                 key = cv2.waitKey(1) & 0xFF
                 if key in (27, ord("q")):
                     break
-                new = {ord("1"): "mediapipe", ord("2"): "roi", ord("3"): "kp6", ord("4"): "hybrid"}.get(key)
+                new = {ord("1"): "mediapipe", ord("2"): "roi", ord("3"): "kp6", ord("4"): "hybrid", ord("5"): "fpn"}.get(key)
                 if key == ord("p"):
                     presence = {0.5: 0.3, 0.3: 0.1, 0.1: 0.03, 0.03: 0.5}.get(presence, 0.5)
                     new = kind

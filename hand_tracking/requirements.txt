@@ -1,7 +1,8 @@
 # 실행 (Pi 5 / PC)
 mediapipe>=0.10      # opencv-contrib-python 같이 설치됨
 numpy
-onnxruntime          # 6점 모델(kp6)
+onnxruntime          # 6점 모델(kp6), 팀 릴리즈 관절 모델(FPN SimCC)
+ncnn                 # 팀 릴리즈 손 검출기(YOLO11n-pose NCNN)
 ai-edge-litert       # MediaPipe 랜드마크 모델 직접 실행 (없으면 tflite_runtime 또는 tensorflow)
 Pillow               # record_set.py 한글 안내
 # picamera2          # Pi 카메라: Raspberry Pi OS에서는 apt install python3-picamera2

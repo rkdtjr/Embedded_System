@@ -38,7 +38,7 @@ class PostProcessor:
         self.stats = {"out": 0, "hold": 0, "gated": 0, "none": 0}
 
     def _plausible(self, hd):
-        if not self.gate or hd.get("coarse"):
+        if not self.gate or hd.get("coarse") or hd.get("no_z"):   # 깊이(z)가 없는 모델은 3D 검사를 못 함
             return True
         r = bone_ratios([(q[0], q[1], q[2] * self.width) for q in hd["points"]])   # 3D (손을 세워도 길이 유지)
         if self.ref is None:
