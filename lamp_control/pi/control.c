@@ -305,6 +305,7 @@ static void cover_go(LampCtrl *c, double pref, int64_t t)
 static void cover_done(LampCtrl *c, int64_t t)
 {
     c->cv_st = 0;  c->cv_hits = 0;  c->cv_cool_ms = t + 1000;
+    c->cv_hold = 1;  c->cv_hold_y = c->yaw_eff_t;  c->cv_hold_p = c->pit_eff_t;   /* 이 자리에 머묾 */
 }
 
 /* camera_dir(+1: 화면 오른쪽으로)만큼 mag도 옮길 때의 yaw_pref 변화.
@@ -315,6 +316,32 @@ static double cover_dpref(const LampCtrl *c, double camera_dir, double mag)
     return -camera_dir * p->side_sign * p->yaw_sign * c->cv_sign * mag;
 }
 
+/* 기본 자리: 작업 지점 쪽에서 비춘다 (side_default_deg). 오른손 글쓰기면 펜 끝이 손 왼쪽이라 왼쪽에서 비춰
+ * 손 그림자가 손 뒤(오른쪽)로 빠진다. 카메라 위치에서는 그림자가 안 보여서 덮임만으로는 이걸 알 수 없다.
+ * 방향은 화면에서 작업 지점이 손바닥 중심의 어느 쪽인지. 반대쪽이 0.5초 넘게 이어져야 바꾼다. */
+static void cover_side(LampCtrl *c, const HandFeat *ft, int64_t t)
+{
+    const LampParams *p = &c->p;
+    if (p->side_default_deg <= 0) return;
+    double d = ft->work_x - ft->center_x;
+    if (fabs(d) >= 0.15 * ft->palm_px) {
+        double s = p->side_sign * sgn(d);
+        if (c->side_dir == 0) { c->side_dir = s;  c->sd_cnt = 0; }
+        else if (s != c->side_dir) {
+            if (++c->sd_cnt >= 15) { c->side_dir = s;  c->sd_cnt = 0;  c->cv_hold = 0; }   /* 손이 바뀜 */
+        } else c->sd_cnt = 0;
+    }
+    if (c->side_dir == 0) return;
+    /* 덮임 조정 자리에 머무는 중이면, 손이 다른 곳으로 크게 옮겼을 때만 기본 자리로 */
+    if (c->cv_hold && hypot(c->yaw_eff_t - c->cv_hold_y, c->pit_eff_t - c->cv_hold_p) > 20.0
+        && fabs(c->j.vel[J_BASE]) < 1.0)
+        c->cv_hold = 0;
+    if (c->cv_hold) return;
+    double goal = -c->side_dir * p->yaw_sign * p->side_default_deg;
+    if (fabs(c->yaw_pref - goal) > 1e-6) { c->yaw_pref = goal;  c->light_goto = 1; }
+    (void)t;
+}
+
 static void cover_update(LampCtrl *c, const HandFeat *ft, int64_t t)
 {
     const LampParams *p = &c->p;
@@ -323,6 +350,7 @@ static void cover_update(LampCtrl *c, const HandFeat *ft, int64_t t)
         c->cov_f += 0.4 * (ft->cover - c->cov_f);
         if (ft->cover > 0) c->cdx_f += 0.4 * (ft->cover_dx - c->cdx_f);
     }
+    if (c->cv_st == 0) cover_side(c, ft, t);
     switch (c->cv_st) {
     case 0: {
         c->cv_hits = ft->cover > p->cover_on ? c->cv_hits + 1 : 0;
@@ -637,7 +665,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
                 c->feat_init = 0;  c->hist_n = 0;  c->yaw_pref = 0.0;  c->move_count = 0;
                 c->shrink_lock = 0;  memset(c->palm_ht, 0, sizeof(c->palm_ht));  c->side_dir = 0;  c->light_set = 0;  c->light_goto = 0;
                 c->seek_st = 0;  c->occ_wn = 0;  c->seek_cool_ms = 0;  c->seek_done = 0;
-                c->cv_st = 0;  c->cv_hits = 0;  c->cv_init = 0;  c->cv_cool_ms = 0;  c->sl_t0 = 0;
+                c->cv_st = 0;  c->cv_hits = 0;  c->cv_init = 0;  c->cv_cool_ms = 0;  c->sl_t0 = 0;  c->cv_hold = 0;  c->sd_cnt = 0;
                 c->app_lock = 0;  c->app_palm0 = 0;  c->side_hold = 0;  c->base_align = 0;
             }
             c->st = ST_TRACK;

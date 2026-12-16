@@ -676,6 +676,54 @@ static void test_light_cover(void)
     CHECK(b.moves <= 4 && w.moves <= 4, "wrong guess: settles (%d %d)", b.moves, w.moves);
 }
 
+/* 기본 자리: 작업 지점 쪽에서 비춤. 덮이지 않으면 그 자리에 머물고 흔들리지 않는다. 손을 좌우로 뒤집으면 반대쪽. */
+static double side4_run(int mirror, double side_sign, int *moves)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.k_dist = 0;  p.light_mode = 4;  p.side_sign = side_sign;  p.side_default_deg = 25;  p.pit_relief_deg = 999;
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    memset(&o, 0, sizeof(o));
+    for (int i = 0; i < LAMP_NJ; i++) o.cmd[i] = p.home[i];
+    Hand hd;
+    VisionFrame f;
+    HandFeat ft;
+    make_hand(&hd, 320, 400, 2.0f);
+    features_compute(&hd, 640, 480, &p, &ft);
+    double ax0 = ft.work_x - 320, ay0 = ft.work_y - 400;
+    if (mirror) ax0 = -ax0;
+    double fpx = 240.0 / tan(p.fovy_deg / 2 * 3.14159265358979 / 180), last = 0;
+    *moves = 0;
+    for (int k = 0; k < 50 * 20; k++) {
+        double cy = (o.cmd[J_HYAW] - 90) + 0.65 * (o.cmd[J_BASE] - 90);
+        double cp = (o.cmd[J_HPIT] - 90) + 1.0 * (o.cmd[J_ARM] - 90);
+        double px = 320 + fpx * tan((0 - cy) * 3.14159265358979 / 180);
+        double py = 240 + fpx * tan((0 - cp) * 3.14159265358979 / 180);
+        if (k % 2 == 0) {
+            double hx = px - ax0, hy = py - ay0;
+            make_hand(&hd, (float)hx, (float)hy, 2.0f);
+            if (mirror) for (int i = 0; i < LAMP_NLM; i++) hd.p[i].x = (float)(2 * hx - hd.p[i].x);
+            frame_with(&f, k, k * 20, &hd);
+            lamp_on_frame(&c, &f, k * 20);
+        }
+        lamp_step(&c, k * 20, 0.02, &o);
+        if (c.yaw_pref != last) { (*moves)++;  last = c.yaw_pref; }
+    }
+    return o.cmd[J_BASE] - 90;
+}
+
+static void test_light_side4(void)
+{
+    int m1, m2, m3;
+    double a = side4_run(0, 1, &m1), b = side4_run(1, 1, &m2), s = side4_run(0, -1, &m3);
+    printf("  side default: work point right base %+.0f (%d) | mirrored hand %+.0f (%d) | side_sign -1 %+.0f (%d)\n", a, m1, b, m2, s, m3);
+    CHECK(fabs(a) > 15 && fabs(b) > 15 && a * b < 0, "lights from the work-point side, flips with the hand (%+.0f, %+.0f)", a, b);
+    CHECK(a * s < 0, "side_sign flips it (%+.0f, %+.0f)", a, s);
+    CHECK(m1 == 1 && m2 == 1 && m3 == 1, "one move, then stays (%d %d %d)", m1, m2, m3);
+}
+
 /* ---------- 안전: 시작 홈, 모터 안 따라옴 ---------- */
 static void test_safety_start_stall(void)
 {
@@ -842,6 +890,7 @@ int main(void)
     test_light_seek();
     test_light_line();
     test_light_cover();
+    test_light_side4();
     test_safety_start_stall();
     test_calib();
     test_params();

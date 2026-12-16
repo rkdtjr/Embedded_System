@@ -220,6 +220,8 @@ typedef struct {
     int     seek_done, seek_palm;
     /* light_mode 4 */
     int     cv_st, cv_hits, cv_n, cv_moves, cv_flipped, cv_init;
+    int     cv_hold, sd_cnt;             /* 덮임 조정 자리에 머무는 중 / 작업점 쪽 판단이 바뀌어 이어진 프레임 */
+    double  cv_hold_y, cv_hold_p;
     double  cv_sign, cv_dir, cv_j0, cv_pref0, cv_acc, cv_mag, cv_best_pref, cv_best_j, cov_f, cdx_f;
     int64_t cv_t0, cv_cool_ms;
     /* 모터 안 따라옴 감지 */
