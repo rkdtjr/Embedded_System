@@ -1,6 +1,5 @@
 # 실행 (Pi 5 / PC)
-mediapipe>=0.10
-opencv-python
+mediapipe>=0.10      # opencv-contrib-python 같이 설치됨
 numpy
 onnxruntime          # 6점 모델(kp6)
 ai-edge-litert       # MediaPipe 랜드마크 모델 직접 실행 (없으면 tflite_runtime 또는 tensorflow)

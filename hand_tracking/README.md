@@ -18,12 +18,15 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-모델 두 개를 `models/` 폴더에 넣는다. 용량 때문에 저장소에는 넣지 않았다.
+실행에 필요한 모델은 `models/`에 들어 있다 (합계 약 22MB).
 
-| 파일 | 받는 곳 |
+| 파일 | 내용 |
 |---|---|
-| `hand_landmarker.task` | [MediaPipe 공식 모델](https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task) |
-| `kp6v4.onnx`, `kp6v4.json` | 직접 학습한 6점 모델 (아래 "6점 모델 학습"). 팀 공유 폴더에서 받거나 다시 학습 |
+| `hand_landmarker.task` | [MediaPipe 공식 손 모델](https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task) (Apache 2.0) |
+| `kp6v4.onnx`, `kp6v4.json` | 직접 학습한 6점 모델 (아래 "6점 모델 학습", HaGRID CC BY-SA 4.0로 학습) |
+
+Raspberry Pi OS에서는 Pi 카메라 라이브러리를 쓰려고 `python3 -m venv --system-site-packages .venv`로 만든다.
+MediaPipe가 `opencv-contrib-python`을 같이 설치하므로 `opencv-python`을 따로 깔지 않는다(두 벌이면 충돌).
 
 ```
 python run_camera.py --source 0 --show --mirror --no-send    # PC 웹캠으로 보기

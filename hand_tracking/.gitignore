@@ -1,5 +1,8 @@
-# 모델(용량 큼), 데이터, 녹화 영상(얼굴 포함), 결과물
-models/
+# 데이터, 녹화 영상(얼굴 포함), 결과물. 모델은 실행에 필요한 것만 models/에 둔다
+models/*
+!models/hand_landmarker.task
+!models/kp6v4.onnx
+!models/kp6v4.json
 data/
 clips/
 clips_eval/
@@ -11,5 +14,3 @@ env/
 env_train/
 __pycache__/
 *.pt
-*.onnx
-*.task
