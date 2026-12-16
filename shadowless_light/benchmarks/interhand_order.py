@@ -40,6 +40,7 @@ def records(human_only=False, allowed=None):
             view = (xyz-c['campos'][cam])@np.asarray(c['camrot'][cam]).T
             xy = view[:,:2]/view[:,2:]*c['focal'][cam]+c['princpt'][cam]
             if ((xy>=0)&(xy<[item['width'],item['height']])).all():
+                item["xyz"] = view
                 item['depth_px'] = (view[:,2]-view[0,2])*c['focal'][cam][0]/view[0,2]
                 yield item, np.column_stack((xy,np.full(21,2)))
 

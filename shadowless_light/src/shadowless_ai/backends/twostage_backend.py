@@ -1,4 +1,7 @@
 from pathlib import Path
+import time
+
+from shadowless_ai.filters import OneEuroFilter
 
 import cv2
 import numpy as np
@@ -38,7 +41,12 @@ class TwoStageAmodalBackend(HandDetectorBackend):
         align: bool = False,
         crop_scale: float = 1.50,
         device: str = "cpu",
+        pose_threads: int = 4,
+        detector_threads: int | None = None,
     ) -> None:
+        self.rotation_filter = False
+        self._theta = None
+        self._rotation = OneEuroFilter(min_cutoff=1., beta=.007)
         self._name = name
         self._pose_imgsz = pose_imgsz
         self._align = align
@@ -49,20 +57,45 @@ class TwoStageAmodalBackend(HandDetectorBackend):
             imgsz=det_imgsz,
             conf=conf,
             device=device,
+            threads=detector_threads,
         )
-        sess_opts = ort.SessionOptions()
-        sess_opts.intra_op_num_threads = 4
-        self._pose_sess = ort.InferenceSession(
-            str(pose_onnx_path), sess_options=sess_opts, providers=["CPUExecutionProvider"]
-        )
-        self._inp_name = self._pose_sess.get_inputs()[0].name
-        self._direct = self._pose_sess.get_outputs()[0].name == "coords"
-        num_bins = int(self._pose_sess.get_outputs()[0].shape[-1])
+        if Path(pose_onnx_path).suffix == ".param":
+            from shadowless_ai.backends.ncnn_pose import NCNNPose
+            self._pose_sess = NCNNPose(Path(pose_onnx_path), pose_threads)
+            self._inp_name = self._pose_sess.input_name
+            self._direct = False
+            num_bins = pose_imgsz * 2
+        else:
+            sess_opts = ort.SessionOptions()
+            sess_opts.intra_op_num_threads = pose_threads
+            self._pose_sess = ort.InferenceSession(
+                str(pose_onnx_path), sess_options=sess_opts, providers=["CPUExecutionProvider"]
+            )
+            self._inp_name = self._pose_sess.get_inputs()[0].name
+            self._direct = self._pose_sess.get_outputs()[0].name == "coords"
+            num_bins = int(self._pose_sess.get_outputs()[0].shape[-1])
         self._bins = np.linspace(AMODAL_MIN, AMODAL_MAX, num_bins, dtype=np.float32)
 
     @property
     def name(self) -> str:
-        return self._name
+        return self._name + (" | rot ON [r]" if self.rotation_filter else "")
+
+    def toggle_rotation(self):
+        self.rotation_filter = not self.rotation_filter
+        self._rotation.reset()
+        self._theta = None
+
+    def _smooth_direction(self, landmarks, timestamp):
+        dx, dy = landmarks[9,:2] - landmarks[0,:2]
+        angle = np.arctan2(dy,dx) if dx or dy else -np.pi/2
+        if self._theta is not None:
+            angle = self._theta + np.angle(np.exp(1j*(angle-self._theta)))
+        self._theta = angle
+        # Same 160 px reference radius as the paired replay experiment.
+        a = self._rotation.filter(float(angle)*160, timestamp)/160
+        direction = np.zeros((10,2),dtype=np.float32)
+        direction[9] = [np.cos(a),np.sin(a)]
+        return direction
 
     def pose_on_box(self, image_rgb: np.ndarray, bbox_xyxy: np.ndarray, landmarks=None) -> tuple[np.ndarray, np.ndarray]:
         x1, y1, x2, y2 = [float(v) for v in bbox_xyxy]
@@ -104,13 +137,20 @@ class TwoStageAmodalBackend(HandDetectorBackend):
         return kpts_px, vis
 
     def detect(self, image_rgb: np.ndarray) -> list[HandDetection]:
+        timestamp = time.monotonic()
         dets = self._detector.detect(image_rgb)
         if not dets:
+            self._rotation.reset()
+            self._theta = None
             return []
+        primary = max(dets, key=lambda d: d.score) if self.rotation_filter else None
 
         results: list[HandDetection] = []
         for det in dets:
-            kpts_px, kpts_conf = self.pose_on_box(image_rgb, det.bbox_xyxy, det.landmarks_px)
+            landmarks = det.landmarks_px
+            if det is primary and self._align:
+                landmarks = self._smooth_direction(landmarks, timestamp)
+            kpts_px, kpts_conf = self.pose_on_box(image_rgb, det.bbox_xyxy, landmarks)
             results.append(
                 HandDetection(
                     bbox_xyxy=det.bbox_xyxy,

@@ -111,10 +111,18 @@ def main():
     p.add_argument('--model', type=Path, default=Path('data/models/simcc_mnv4_conv_m_192.onnx'))
     p.add_argument('--out', type=Path, default=Path('results/public_pose.json'))
     p.add_argument('--align', action='store_true')
+    p.add_argument("--full-fpn", action="store_true")
+    p.add_argument("--yolo-size", type=int, help="Evaluate standalone YOLO at this input size")
     args = p.parse_args()
     if not 1 <= args.pairs <= 1560 or args.count < 1:
         p.error('Expected 1..1560 pairs and a positive count')
-    if args.model.suffix == '.task':
+    if args.full_fpn:
+        from shadowless_ai.backends.full_fpn import FullFPNBackend
+        backend = FullFPNBackend(args.model)
+    elif args.yolo_size:
+        from shadowless_ai.backends.yolo_backend import YOLOHandBackend
+        backend = YOLOHandBackend(args.model, imgsz=args.yolo_size)
+    elif args.model.suffix == '.task':
         from shadowless_ai.backends.mediapipe_backend import MediaPipeHandBackend
         backend = MediaPipeHandBackend(args.model)
     else:

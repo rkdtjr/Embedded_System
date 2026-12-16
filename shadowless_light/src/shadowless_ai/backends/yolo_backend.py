@@ -24,6 +24,7 @@ class YOLOHandBackend:
         conf: float = 0.25,
         device: str = "cpu",
         amodal: bool = True,
+        threads: int | None = None,
     ) -> None:
         self.name = name
         self._imgsz = imgsz
@@ -32,6 +33,25 @@ class YOLOHandBackend:
         if amodal:
             _disable_keypoint_clipping()
         self._model = YOLO(str(model_path))
+        self.threads = threads
+        self._path = Path(model_path)
+        if threads is not None:
+            self._model.add_callback("on_predict_start", self._configure_threads)
+
+    def _configure_threads(self, predictor):
+        # NCNN packs convolution weights for the thread count at load time.
+        backend = predictor.model.backend
+        if not hasattr(backend, "net") or not hasattr(backend, "pyncnn"):
+            raise ValueError("Detector thread tuning requires an NCNN model")
+        if backend.net.opt.num_threads == self.threads:
+            return
+        path = next(self._path.glob("*.param")) if self._path.is_dir() else self._path
+        net = backend.pyncnn.Net()
+        net.opt.num_threads = self.threads
+        net.opt.use_vulkan_compute = False
+        if net.load_param(str(path)) or net.load_model(str(path.with_suffix(".bin"))):
+            raise RuntimeError(f"Could not load {path}")
+        backend.net = net
 
     def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]:
         # Ultralytics expects BGR numpy arrays

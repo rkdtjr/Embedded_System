@@ -36,7 +36,7 @@ class OpenCVCameraSource:
             self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
 
     def read(self) -> tuple[bool, np.ndarray | None]:
         ok, frame_bgr = self._cap.read()
@@ -47,8 +47,63 @@ class OpenCVCameraSource:
             return False, None
         return True, cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
 
+    @property
+    def timestamp_ms(self):
+        return self._cap.get(cv2.CAP_PROP_POS_MSEC)
+
     def close(self) -> None:
         self._cap.release()
+
+
+class LatestWebcam:
+    """Consume each camera frame at most once, replacing any pending older frame."""
+
+    def __init__(self, source: OpenCVCameraSource):
+        self._source = source
+        self._condition = threading.Condition()
+        self._stop = threading.Event()
+        self._pending = None
+        self._error = None
+        self.timestamp_ms = None
+        self._thread = threading.Thread(target=self._capture, name="webcam", daemon=True)
+        self._thread.start()
+
+    def _capture(self):
+        try:
+            while not self._stop.is_set():
+                ok, frame = self._source.read()
+                if not ok:
+                    self._stop.wait(.005)
+                    continue
+                stamp = self._source.timestamp_ms
+                with self._condition:
+                    self._pending = (frame, stamp)
+                    self._condition.notify()
+        except Exception as exc:
+            with self._condition:
+                self._error = exc
+                self._condition.notify_all()
+        finally:
+            self._source.close()
+
+    def read(self):
+        with self._condition:
+            self._condition.wait_for(lambda: self._pending is not None or
+                                     self._stop.is_set() or self._error is not None, timeout=1)
+            if self._error:
+                raise RuntimeError("Webcam capture failed") from self._error
+            if self._stop.is_set() or self._pending is None:
+                return False, None
+            frame, self.timestamp_ms = self._pending
+            self._pending = None
+            return True, frame
+
+    def close(self):
+        self._stop.set()
+        with self._condition:
+            self._condition.notify_all()
+        # Only the capture thread may release VideoCapture while read() is active.
+        self._thread.join(timeout=2)
 
 
 class PiCamera2Source:

@@ -75,6 +75,10 @@ class HybridTargetTracker:
     ) -> TrackerOutput:
         gray = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2GRAY)
 
+        if not self.smooth_kpts_enabled:
+            self._filter.reset()
+            self._bbox_filter.reset()
+            self._kpt_filter.reset()
         if detections:
             # Pick highest-confidence hand and apply One Euro Filter to bbox & 21 keypoints
             raw_det = max(detections, key=lambda d: d.score)
@@ -103,7 +107,7 @@ class HybridTargetTracker:
             self._pinching = est.pinching
 
             if est.valid and est.target_xy is not None:
-                filtered = self._filter.filter(est.target_xy, t_sec)
+                filtered = self._filter.filter(est.target_xy, t_sec) if self.smooth_kpts_enabled else est.target_xy
                 self._last_valid_time = t_sec
                 self._last_target_xy = filtered
                 self._last_light_dir = est.light_dir_xy
@@ -143,7 +147,7 @@ class HybridTargetTracker:
         ):
             tracked_pt = self._coast_optical_flow(gray, self._last_target_xy)
             if tracked_pt is not None:
-                filtered = self._filter.filter(tracked_pt, t_sec)
+                filtered = self._filter.filter(tracked_pt, t_sec) if self.smooth_kpts_enabled else tracked_pt
                 self._last_target_xy = filtered
                 self._prev_gray = gray
                 return TrackerOutput(

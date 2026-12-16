@@ -74,3 +74,22 @@ python3 project.py
 ## 7. 선택 사항 — 실제 환경에서 손 자세 학습
 
 [Pi 카메라·웹캠 촬영, 관절 검수, SimCC 미세조정 및 평가](training/REAL_POSE.md)
+
+## 8. 웹캠 손 관절 추적 데모
+
+YOLO 256 NCNN으로 손을 찾고 FPN SimCC 192 ONNX로 관절 21개를 추정한다.
+서보와 Pico 없이 웹캠으로 실행할 수 있다. Python 3.11 또는 3.12와 GUI 환경이 필요하다.
+
+[Releases](https://github.com/rkdtjr/Embedded_System/releases)에서 `webcam-hand-tracking.zip`을 받아
+`shadowless_light/`에 저장하고 이 폴더에서 실행한다. WSL에서는 웹캠을 먼저 연결한다.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+unzip webcam-hand-tracking.zip
+bash benchmarks/demo_fpn.sh
+```
+
+R은 회전 안정화, F는 관절 필터, Q는 종료다. [실행 및 측정 가이드](benchmarks/fpn_runtime.md)에서 설정을 확인할 수 있다.
+
+별도 파일 `hand-pose-fpn-192.pt`는 관절 모델의 재학습용 체크포인트다. 데모에는 ZIP만 필요하다.

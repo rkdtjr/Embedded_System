@@ -86,6 +86,25 @@ def mix_training_sources(base, extra, seed):
     return items
 
 
+def camera_edge(img, box, points, edge, fraction):
+    """Crop before alignment, preserving all known joints in camera coordinates."""
+    h, w = img.shape[:2]
+    frame = np.array([0, 0, w, h])
+    axis = edge % 2
+    delta = fraction * (box[axis+2] - box[axis])
+    frame[edge] = round(box[edge] + (delta if edge < 2 else -delta))
+    lo = np.maximum(frame[:2], 0)
+    hi = np.minimum(frame[2:], [w, h])
+    clipped = np.concatenate((np.maximum(box[:2], lo), np.minimum(box[2:], hi)))
+    inside = ((points[:, :2] >= lo) & (points[:, :2] < hi)).all(axis=1)
+    if np.min(clipped[2:] - clipped[:2]) < 6 or (inside & (points[:, 2] >= 1.5)).sum() < 3:
+        return img, box, points
+    shifted = points.copy()
+    shifted[:, :2] -= lo
+    shifted[~inside & (points[:, 2] > .5), 2] = 1
+    return img[lo[1]:hi[1], lo[0]:hi[0]], clipped - np.tile(lo, 2), shifted
+
+
 class AmodalHandCropDataset(Dataset):
     """Online 2D crop dataset generating full, edge-clipped, and close-up Amodal hand crops."""
 
@@ -98,15 +117,19 @@ class AmodalHandCropDataset(Dataset):
         align: bool = False,
         depth_px=None,
         extra_depth=None,
+        full_frame: bool = False,
         p_edge: float = 0.35,
         p_closeup: float = 0.20,
+        roi_angles=None,
     ) -> None:
         self.items = items
+        self.roi_angles = roi_angles
         self.align = align
         self.depth_px = depth_px
         self.extra_depth = extra_depth or {}
         self.img_size = img_size
         self.augment = augment
+        self.full_frame = full_frame
         self.p_edge = p_edge
         self.p_closeup = p_closeup
 
@@ -128,17 +151,27 @@ class AmodalHandCropDataset(Dataset):
         kpts[:, 0] *= w
         kpts[:, 1] *= h
 
+        u = float(np.random.rand()) if self.augment else 1.
+        if self.augment and not self.full_frame and self.p_closeup <= u < self.p_closeup + self.p_edge:
+            img, bbox, kpts = camera_edge(img, bbox, kpts, np.random.randint(4),
+                                           np.random.uniform(.2, .7))
+
         bx1, by1, bx2, by2 = [float(v) for v in bbox]
         bw, bh = max(bx2 - bx1, 8.0), max(by2 - by1, 8.0)
         cx, cy = (bx1 + bx2) * 0.5, (by1 + by2) * 0.5
         base_side = max(bw, bh)
 
         angle_deg = 0.0
-        clip_side = -1
-        clip_frac = 0.0
 
-        if self.augment:
-            u = float(np.random.rand())
+        if self.roi_angles is not None:
+            scale_mult = 1.5
+            angle_deg = self.roi_angles[idx]
+            if self.augment:
+                scale_mult += np.random.uniform(-.1, .1)
+                cx += np.random.uniform(-.03, .03)*bw
+                cy += np.random.uniform(-.03, .03)*bh
+                angle_deg += np.random.uniform(-5, 5)
+        elif self.augment:
             if u < self.p_closeup:
                 # Close-up partial hand crop centered near fingertips/palm
                 scale_mult = float(np.random.uniform(0.60, 1.15))
@@ -148,12 +181,18 @@ class AmodalHandCropDataset(Dataset):
                 scale_mult = float(np.random.uniform(1.30, 1.90))
                 cx += float(np.random.uniform(-0.12, 0.12)) * bw
                 cy += float(np.random.uniform(-0.12, 0.12)) * bh
-                if u < self.p_closeup + self.p_edge:
-                    clip_side = int(np.random.randint(0, 4))
-                    clip_frac = float(np.random.uniform(0.18, 0.55))
             angle_deg = float(np.random.uniform(-45.0, 45.0))
         else:
             scale_mult = 1.50
+
+        if self.full_frame:
+            # Camera framing is independent of the ground truth box.
+            cx, cy, base_side = w / 2, h / 2, max(w, h)
+            scale_mult = 1.0
+            if self.augment:
+                scale_mult = float(np.random.uniform(.70, 1.20))
+                cx += np.random.uniform(-.1, .1) * w
+                cy += np.random.uniform(-.1, .1) * h
 
         if self.align and min(kpts[0, 2], kpts[9, 2]) > 0:
             dx, dy = kpts[9, :2] - kpts[0, :2]
@@ -179,7 +218,7 @@ class AmodalHandCropDataset(Dataset):
         pts_crop = (np.hstack([kpts[:, :2], ones]) @ M.T).astype(np.float32) / float(self.img_size)
         known = kpts[:, 2] > 0.5
 
-        # Simulate camera-edge border occlusion on the crop
+        # Combine camera visibility with the aligned crop bounds
         vis_mask = (
             (kpts[:, 2] >= 1.5)
             & (pts_crop[:, 0] >= 0.0)
@@ -187,21 +226,6 @@ class AmodalHandCropDataset(Dataset):
             & (pts_crop[:, 1] >= 0.0)
             & (pts_crop[:, 1] <= 1.0)
         )
-        if clip_side >= 0:
-            c_px = int(round(self.img_size * clip_frac))
-            if clip_side == 0:
-                crop[:, :c_px] = 0
-                vis_mask &= pts_crop[:, 0] >= clip_frac
-            elif clip_side == 1:
-                crop[:, self.img_size - c_px :] = 0
-                vis_mask &= pts_crop[:, 0] <= (1.0 - clip_frac)
-            elif clip_side == 2:
-                crop[:c_px, :] = 0
-                vis_mask &= pts_crop[:, 1] >= clip_frac
-            else:
-                crop[self.img_size - c_px :, :] = 0
-                vis_mask &= pts_crop[:, 1] <= (1.0 - clip_frac)
-
         # Horizontal flip (valid for hands because left<->right mirror preserves 0..20 indices)
         if self.augment and np.random.rand() < 0.5:
             crop = np.ascontiguousarray(crop[:, ::-1])

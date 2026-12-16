@@ -63,7 +63,7 @@ def enable_amodal_patches() -> None:
 
 
 class AmodalHandCrop:
-    """Online close-up (40%) and edge-clip (40%) crop keeping true unclipped out-of-frame keypoints."""
+    """Resize camera crops to the original long side, retaining off-frame joint coordinates."""
 
     def __init__(self, p_closeup: float = 0.40, p_edge: float = 0.40) -> None:
         self.p_closeup = p_closeup
@@ -141,12 +141,17 @@ class AmodalHandCrop:
             return labels
 
         labels["img"] = np.ascontiguousarray(img[cy1:cy2, cx1:cx2])
-        labels["resized_shape"] = (ch, cw)
+        # RandomPerspective places the image at its incoming scale on a fixed canvas.
+        factor = max(w, h) / max(cw, ch)
+        rw, rh = round(cw * factor), round(ch * factor)
+        labels["img"] = cv2.resize(labels["img"], (rw, rh), interpolation=cv2.INTER_LINEAR)
+        labels["resized_shape"] = (rh, rw)
         instances.bboxes[0] = np.array([nx1, ny1, nx2, ny2], dtype=np.float32)
         instances.keypoints[0] = new_kpts
+        instances.scale(rw / cw, rh / ch)
         instances.convert_bbox(format=ori_fmt)
         if was_norm:
-            instances.normalize(cw, ch)
+            instances.normalize(rw, rh)
         return labels
 
     @staticmethod
@@ -192,12 +197,23 @@ class AmodalHandCrop:
         return cx1, cy1, cx2, cy2
 
 
+def normalized_smooth_l1(pred, target, boxes, known):
+    """Per-hand mean. Units are tenths of the visible box long side."""
+    side = (boxes[:, 2:] - boxes[:, :2]).amax(1).float().clamp_min(1e-4)
+    residual = (pred.float() - target.float()) / (.1 * side[:, None, None])
+    error = torch.nn.functional.smooth_l1_loss(
+        residual, torch.zeros_like(residual), beta=.5, reduction="none"
+    ).mean(-1)
+    return ((error * known).sum(1) / known.sum(1).clamp_min(1)).mean()
+
+
 class AmodalPoseLoss(v8PoseLoss):
     """v8PoseLoss with exponential distance-decayed amodal OKS loss for out-of-frame (v=1) keypoints."""
 
     def __init__(self, model: torch.nn.Module, tau: float = 0.35, *args: Any, **kwargs: Any) -> None:
         super().__init__(model, *args, **kwargs)
         self.tau = tau
+        self.smooth = getattr(model, "_smooth", False)
         self._last_imgsz: torch.Tensor | None = None
 
     def loss(
@@ -224,6 +240,17 @@ class AmodalPoseLoss(v8PoseLoss):
         if masks.any():
             target_bboxes = target_bboxes / stride_tensor
             gt_kpt_px = keypoints[masks.nonzero(as_tuple=True)[0], target_gt_idx[masks]].clone()
+
+            if self.smooth:
+                stride = stride_tensor.reshape(1, -1).expand_as(masks)[masks]
+                pred = pred_kpts[masks]
+                known = gt_kpt_px[..., 2] > .5
+                location = normalized_smooth_l1(
+                    pred[..., :2], gt_kpt_px[..., :2] / stride[:, None, None],
+                    target_bboxes[masks], known)
+                if pred.shape[-1] == 3:
+                    kpts_obj_loss = self.bce_pose(pred[..., 2], (gt_kpt_px[..., 2] >= 1.5).float())
+                return location, kpts_obj_loss
 
             # Exponential decay weight based on normalized distance outside [0, 1] frame
             img_h, img_w = float(self._last_imgsz[0]), float(self._last_imgsz[1])
@@ -286,6 +313,7 @@ class AmodalYOLODataset(YOLODataset):
 
 
 class AmodalPoseTrainer(PoseTrainer):
+    smooth: bool = False
     amodal_tau: float = 0.35
     p_closeup: float = 0.40
     p_edge: float = 0.40
@@ -299,6 +327,7 @@ class AmodalPoseTrainer(PoseTrainer):
             verbose=verbose,
             tau=self.amodal_tau,
         )
+        model._smooth = self.smooth
         if weights:
             model.load(weights)
         return model
@@ -343,7 +372,9 @@ def main() -> None:
     parser.add_argument("--project", type=str, default="runs/hand_pose")
     parser.add_argument("--name", type=str, default="yolo11n_amodal_freihand_320")
     parser.add_argument("--no-export", action="store_true")
+    parser.add_argument("--smooth-l1", action="store_true")
     args = parser.parse_args()
+    AmodalPoseTrainer.smooth = args.smooth_l1
 
     enable_amodal_patches()
     AmodalPoseTrainer.amodal_tau = args.tau

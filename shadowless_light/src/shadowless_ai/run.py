@@ -10,7 +10,7 @@ from shadowless_ai.backends.hybrid_backend import HybridYOLOMediaPipeBackend
 from shadowless_ai.backends.mediapipe_backend import MediaPipeHandBackend
 from shadowless_ai.backends.twostage_backend import TwoStageAmodalBackend
 from shadowless_ai.backends.yolo_backend import YOLOHandBackend
-from shadowless_ai.camera import CameraSource, OpenCVCameraSource, PiCamera2Source
+from shadowless_ai.camera import CameraSource, LatestWebcam, OpenCVCameraSource, PiCamera2Source
 from shadowless_ai.socket_tx import ControlSocketSender
 from shadowless_ai.tracker import HybridTargetTracker, TrackerOutput
 
@@ -103,7 +103,8 @@ def build_camera(args: argparse.Namespace) -> CameraSource:
             full_fov=not args.no_full_fov,
         )
     if args.source == "webcam":
-        return OpenCVCameraSource(args.camera_index, width=args.width, height=args.height)
+        cam = OpenCVCameraSource(args.camera_index, width=args.width, height=args.height)
+        return cam if args.sync_webcam else LatestWebcam(cam)
     if args.source == "video":
         if args.video_path is None:
             raise ValueError("--video-path is required when --source video")
@@ -112,10 +113,14 @@ def build_camera(args: argparse.Namespace) -> CameraSource:
 
 
 def build_backend(args: argparse.Namespace) -> HandDetectorBackend:
+    if args.backend == "full-fpn":
+        from shadowless_ai.backends.full_fpn import FullFPNBackend
+        return FullFPNBackend(args.model_path)
     if args.backend == "yolo":
         return YOLOHandBackend(
             args.model_path,
             name=f"yolo({args.imgsz})",
+            threads=args.yolo_threads,
             imgsz=args.imgsz,
             conf=args.conf,
             device=args.device,
@@ -146,6 +151,8 @@ def build_backend(args: argparse.Namespace) -> HandDetectorBackend:
             det_imgsz=args.imgsz,
             pose_imgsz=args.pose_imgsz,
             align=args.align,
+            detector_threads=args.yolo_threads,
+            pose_threads=args.pose_threads,
             conf=args.conf,
             device=args.device,
         )
@@ -163,7 +170,7 @@ def main() -> None:
     parser.add_argument("--swap-rb", action="store_true")
     parser.add_argument("--no-full-fov", action="store_true")
 
-    parser.add_argument("--backend", choices=["yolo", "mediapipe", "hybrid", "twostage"], default="yolo")
+    parser.add_argument("--backend", choices=["yolo", "mediapipe", "hybrid", "twostage", "full-fpn"], default="yolo")
     parser.add_argument("--model-path", type=Path, required=True)
     parser.add_argument(
         "--landmark-model",
@@ -183,19 +190,33 @@ def main() -> None:
 
     parser.add_argument("--track-mode", choices=["pinch", "always"], default="pinch")
     parser.add_argument("--coast-ms", type=float, default=300.0)
+    parser.add_argument("--no-filter", action="store_true", help="Start without One Euro smoothing")
     parser.add_argument("--socket-path", type=str, default="/tmp/shadowless_light.sock")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--align", action="store_true", help="Use wrist-to-middle rotation for aligned pose models")
     parser.add_argument("--preview-flip", action="store_true")
     parser.add_argument("--max-frames", type=int, default=0)
+    parser.add_argument("--smooth-rotation", action="store_true", help="Smooth aligned ROI angle only")
+    parser.add_argument("--sync-webcam", action="store_true", help="Capture on the inference thread")
+    parser.add_argument("--yolo-threads", type=int, help="CPU NCNN detector threads (yolo/twostage)")
+    parser.add_argument("--pose-threads", type=int, default=4, help="CPU threads for the second stage")
     args = parser.parse_args()
+    if args.pose_threads < 1 or (args.yolo_threads is not None and args.yolo_threads < 1):
+        parser.error("Thread counts must be positive")
+    if args.yolo_threads and args.backend not in ("twostage","yolo"):
+        parser.error("--yolo-threads requires yolo or twostage")
+    if args.smooth_rotation and not (args.backend == "twostage" and args.align):
+        parser.error("--smooth-rotation requires --backend twostage --align")
 
-    camera = build_camera(args)
     backend = build_backend(args)
+    camera = build_camera(args)
+    if args.smooth_rotation:
+        backend.toggle_rotation()
     tracker = HybridTargetTracker(
         track_mode=args.track_mode,
         coast_timeout_sec=args.coast_ms / 1000.0,
     )
+    tracker.smooth_kpts_enabled = not args.no_filter
     sender = ControlSocketSender(args.socket_path)
 
     start_t = time.monotonic()
@@ -245,6 +266,8 @@ def main() -> None:
                 key = cv2.waitKey(1) & 0xFF
                 if key == ord("q"):
                     break
+                if key == ord("r") and args.backend == "twostage" and args.align:
+                    backend.toggle_rotation()
                 if key == ord("f"):
                     tracker.smooth_kpts_enabled = not tracker.smooth_kpts_enabled
 
