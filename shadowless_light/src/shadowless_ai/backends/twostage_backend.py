@@ -1,9 +1,6 @@
 import math
 from pathlib import Path
-import time
 from typing import cast
-
-from shadowless_ai.filters import OneEuroFilter
 
 import cv2
 import numpy as np
@@ -17,6 +14,7 @@ IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 ALIGN_MIN_CONF = 0.4
 ALIGN_MIN_SPAN_PX = 8.0
+ROTATION_EMA = 0.35
 
 
 def _softmax(logits: np.ndarray, temperature: float = 0.25) -> np.ndarray:
@@ -69,8 +67,7 @@ class TwoStageAmodalBackend(HandDetectorBackend):
         detector_threads: int | None = None,
     ) -> None:
         self.rotation_filter = False
-        self._theta = None
-        self._rotation = OneEuroFilter(min_cutoff=1., beta=.007)
+        self._theta: float | None = None
         self._name = name
         self._pose_imgsz = pose_imgsz
         self._align = align
@@ -100,19 +97,17 @@ class TwoStageAmodalBackend(HandDetectorBackend):
 
     def toggle_rotation(self):
         self.rotation_filter = not self.rotation_filter
-        self._rotation.reset()
         self._theta = None
 
-    def _smooth_angle_deg(self, angle_rad: float | None, timestamp: float) -> float:
+    def _smooth_angle_deg(self, angle_rad: float | None) -> float:
         if angle_rad is None:
             return 0.0 if self._theta is None else math.degrees(self._theta) + 90.0
-        angle = angle_rad
-        if self._theta is not None:
-            angle = self._theta + float(np.angle(np.exp(1j * (angle - self._theta))))
-        self._theta = angle
-        # Same 160 px reference radius as the paired replay experiment.
-        smoothed = self._rotation.filter(float(angle) * 160.0, timestamp) / 160.0
-        return math.degrees(smoothed) + 90.0
+        if self._theta is None:
+            self._theta = angle_rad
+        else:
+            delta = math.atan2(math.sin(angle_rad - self._theta), math.cos(angle_rad - self._theta))
+            self._theta += ROTATION_EMA * delta
+        return math.degrees(self._theta) + 90.0
 
     def pose_on_box(
         self,
@@ -168,10 +163,8 @@ class TwoStageAmodalBackend(HandDetectorBackend):
         return kpts_px, vis, world, depth
 
     def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]:
-        timestamp = time.monotonic()
         dets = self._detector.detect(frame_rgb)
         if not dets:
-            self._rotation.reset()
             self._theta = None
             return []
         primary = max(dets, key=lambda d: d.score) if self.rotation_filter else None
@@ -182,7 +175,6 @@ class TwoStageAmodalBackend(HandDetectorBackend):
             if det is primary and self._align:
                 angle_deg = self._smooth_angle_deg(
                     _reliable_palm_angle_rad(det.landmarks_px, det.landmarks_conf),
-                    timestamp,
                 )
             kpts_px, kpts_conf, world, depth = self._pose(
                 frame_rgb, det.bbox_xyxy, det.landmarks_px, det.landmarks_conf, angle_deg=angle_deg

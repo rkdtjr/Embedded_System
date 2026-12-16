@@ -9,29 +9,22 @@ from shadowless_ai.backends.base import HandDetection
 CAMERA_FOVY_DEG = 41.0
 PALM_POINTS = (0, 5, 9, 13, 17)
 PALM_IN_VIEW_MIN = 4
-FINGER_MCPS = (5, 9, 13, 17)
 THUMB_MCP = 2
 
 
 def radial_thumb_axis_camera(det: HandDetection) -> np.ndarray | None:
-    """Unit vector in camera axes blending the finger-MCP line (little->index) with little-foot->thumb-MCP."""
+    """Unit vector in camera axes blending pinky->index MCP with pinky->thumb MCP."""
     pts = det.world_landmarks
     if pts is None or np.shape(pts) != (21, 3):
         return None
-    mcps = np.asarray([pts[i] for i in FINGER_MCPS], dtype=np.float64)
-    centre = mcps.mean(0)
-    _, spread, vt = np.linalg.svd(mcps - centre)
-    if not math.isfinite(spread[0]) or spread[0] < 1e-6:
+    p17 = np.asarray(pts[17], dtype=np.float64)
+    across = np.asarray(pts[5], dtype=np.float64) - p17
+    thumb = np.asarray(pts[THUMB_MCP], dtype=np.float64) - p17
+    across_len = float(np.linalg.norm(across))
+    thumb_len = float(np.linalg.norm(thumb))
+    if not (math.isfinite(across_len) and math.isfinite(thumb_len)) or across_len < 1e-6 or thumb_len < 1e-6:
         return None
-    line = vt[0]
-    if line @ (mcps[0] - mcps[-1]) < 0:
-        line = -line
-    foot = centre + float((np.asarray(pts[17], dtype=np.float64) - centre) @ line) * line
-    thumb_vec = np.asarray(pts[THUMB_MCP], dtype=np.float64) - foot
-    thumb_len = float(np.linalg.norm(thumb_vec))
-    if not math.isfinite(thumb_len) or thumb_len < 1e-6:
-        return None
-    span = line + thumb_vec / thumb_len
+    span = across / across_len + thumb / thumb_len
     norm = float(np.linalg.norm(span))
     if norm < 1e-6:
         return None
@@ -63,7 +56,7 @@ def palm_distance_mm(det: HandDetection, focal_px: float, hand_scale: float = 1.
             scales.append(px / (mm * hand_scale))
     if len(scales) < 2:
         return None
-    return focal_px / float(np.percentile(scales, 75))
+    return focal_px / float(np.median(scales))
 
 
 def palm_points_in_view(det: HandDetection, width: int, height: int) -> int:

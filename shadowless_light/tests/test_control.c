@@ -57,9 +57,9 @@ static void test_kinematics_and_ik(void) {
 
     const double target[3] = { 0.21, 0.05, 0.06 };
     SlWristAim sol;
-    sl_solve_wrist_aim(0.35, 0.17, target, 3, &sol);
+    sl_solve_wrist_aim(0.35, 0.17, target, &sol);
     assert(sol.feasible);
-    assert(sol.aim_error_rad * (180.0 / 3.14159265358979323846) < 0.1);
+    assert(sol.aim_error_rad * (180.0 / 3.14159265358979323846) < 3.0);
 }
 
 static void test_distance_guards_and_dropout(void) {

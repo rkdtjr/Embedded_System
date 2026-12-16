@@ -2,7 +2,7 @@
  * shadowless_control.c
  *
  * Pure C implementation of 4-axis hardware v7 kinematics, wrist aiming IK,
- * global J1/J2 base pose optimization, and image-space lighting control.
+ * sphere-intersection J1/J2 base pose planning, and image-space lighting control.
  */
 #include "shadowless_control.h"
 
@@ -39,7 +39,7 @@ static const double AIM_START           = 0.05;
 static const double AIM_STOP            = 0.02;
 static const double MOVE_START_DEG      = 2.0;
 static const double MOVE_STOP_DEG       = 0.5;
-static const double PLAN_GRID_DEG       = 5.0;
+static const int    PLAN_ARC_SAMPLES    = 36;
 static const double PLAN_SWITCH_MARGIN  = 0.05;
 static const double PLAN_SWITCH_RATIO   = 0.15;
 static const double WORK_TAU_S          = 0.25;
@@ -59,6 +59,12 @@ static inline double vec3_dot(const double a[3], const double b[3]) {
 
 static inline double vec3_norm(const double a[3]) {
     return sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+}
+
+static void vec3_cross(const double a[3], const double b[3], double out[3]) {
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
 }
 
 static void mat3_mul(const double A[9], const double B[9], double C[9]) {
@@ -166,7 +172,7 @@ void sl_forward_kinematics(const double q_rad[SL_NUM_JOINTS], double camera_yaw_
 }
 
 void sl_solve_wrist_aim(double q1_rad, double q2_rad, const double target_world[3],
-                        int iterations, SlWristAim *out) {
+                        SlWristAim *out) {
     double c1 = cos(q1_rad), s1 = sin(q1_rad);
     double c2 = cos(q2_rad), s2 = sin(q2_rad);
 
@@ -184,21 +190,16 @@ void sl_solve_wrist_aim(double q1_rad, double q2_rad, const double target_world[
     double q3_lo = JOINT_LO_DEG[2] * DEG_TO_RAD, q3_hi = JOINT_HI_DEG[2] * DEG_TO_RAD;
     double q4_lo = JOINT_LO_DEG[3] * DEG_TO_RAD, q4_hi = JOINT_HI_DEG[3] * DEG_TO_RAD;
 
-    double p_src[3] = { p_head[0], p_head[1], p_head[2] };
     double q3_raw = 0.0, q4_raw = 0.0;
     double q3 = 0.0, q4 = 0.0;
 
-    double ex = EMITTER_OFFSET_M[0], ey = EMITTER_OFFSET_M[1], ez = EMITTER_OFFSET_M[2];
-
-    for (int it = 0; it < iterations; it++) {
-        double vw0 = target_world[0] - p_src[0];
-        double vw1 = target_world[1] - p_src[1];
-        double vw2 = target_world[2] - p_src[2];
-        double dist = sqrt(vw0 * vw0 + vw1 * vw1 + vw2 * vw2);
-        if (dist < 1e-6) break;
-        double inv_d = 1.0 / dist;
+    double vw0 = target_world[0] - p_head[0];
+    double vw1 = target_world[1] - p_head[1];
+    double vw2 = target_world[2] - p_head[2];
+    double head_dist = sqrt(vw0 * vw0 + vw1 * vw1 + vw2 * vw2);
+    if (head_dist >= 1e-6) {
+        double inv_d = 1.0 / head_dist;
         double dw0 = vw0 * inv_d, dw1 = vw1 * inv_d, dw2 = vw2 * inv_d;
-
         double dx = r00 * dw0 + r10 * dw1 + r20 * dw2;
         double dy = r01 * dw0 + r11 * dw1 + r21 * dw2;
         double dz = r02 * dw0 + r12 * dw1 + r22 * dw2;
@@ -207,32 +208,27 @@ void sl_solve_wrist_aim(double q1_rad, double q2_rad, const double target_world[
         q3_raw = atan2(dy, -dz);
         q3 = clampd(q3_raw, q3_lo, q3_hi);
         q4 = clampd(q4_raw, q4_lo, q4_hi);
-
-        double c3 = cos(q3), s3 = sin(q3);
-        double c4 = cos(q4), s4 = sin(q4);
-        double ox = c4 * ex - s4 * ez;
-        double oy = -s3 * s4 * ex + c3 * ey - s3 * c4 * ez;
-        double oz = c3 * s4 * ex + s3 * ey + c3 * c4 * ez;
-        p_src[0] = p_head[0] + r00 * ox + r01 * oy + r02 * oz;
-        p_src[1] = p_head[1] + r10 * ox + r11 * oy + r12 * oz;
-        p_src[2] = p_head[2] + r20 * ox + r21 * oy + r22 * oz;
     }
 
     double c3 = cos(q3), s3 = sin(q3);
     double c4 = cos(q4), s4 = sin(q4);
+    double ex = EMITTER_OFFSET_M[0], ey = EMITTER_OFFSET_M[1], ez = EMITTER_OFFSET_M[2];
+    double ox = c4 * ex - s4 * ez;
+    double oy = -s3 * s4 * ex + c3 * ey - s3 * c4 * ez;
+    double oz = c3 * s4 * ex + s3 * ey + c3 * c4 * ez;
+    out->p_emitter[0] = p_head[0] + r00 * ox + r01 * oy + r02 * oz;
+    out->p_emitter[1] = p_head[1] + r10 * ox + r11 * oy + r12 * oz;
+    out->p_emitter[2] = p_head[2] + r20 * ox + r21 * oy + r22 * oz;
+
     double ax = s4, ay = s3 * c4, az = -c3 * c4;
     out->emitter_axis[0] = r00 * ax + r01 * ay + r02 * az;
     out->emitter_axis[1] = r10 * ax + r11 * ay + r12 * az;
     out->emitter_axis[2] = r20 * ax + r21 * ay + r22 * az;
 
-    out->p_emitter[0] = p_src[0];
-    out->p_emitter[1] = p_src[1];
-    out->p_emitter[2] = p_src[2];
-
     double to_t[3] = {
-        target_world[0] - p_src[0],
-        target_world[1] - p_src[1],
-        target_world[2] - p_src[2]
+        target_world[0] - out->p_emitter[0],
+        target_world[1] - out->p_emitter[1],
+        target_world[2] - out->p_emitter[2]
     };
     double dist = vec3_norm(to_t);
     if (dist < 1e-6) {
@@ -250,13 +246,14 @@ static double candidate_cost(double q1_deg, double q2_deg, const double q_now_de
                              const double work[3], const double *goal_world,
                              double target_m, double tol_m) {
     SlWristAim sol;
-    sl_solve_wrist_aim(q1_deg * DEG_TO_RAD, q2_deg * DEG_TO_RAD, work, 2, &sol);
+    sl_solve_wrist_aim(q1_deg * DEG_TO_RAD, q2_deg * DEG_TO_RAD, work, &sol);
     double d0 = sol.p_emitter[0] - work[0];
     double d1 = sol.p_emitter[1] - work[1];
     double d2 = sol.p_emitter[2] - work[2];
     double dist = sqrt(d0 * d0 + d1 * d1 + d2 * d2);
 
-    if (!sol.feasible || sol.aim_error_rad >= 1.5 * DEG_TO_RAD || d2 <= 0.03 || dist <= 0.12) {
+    /* Closed-form head-centered IK leaves ~atan(10mm/dist) emitter parallax (< 5 deg for dist > 120mm). */
+    if (!sol.feasible || sol.aim_error_rad >= 5.0 * DEG_TO_RAD || d2 <= 0.03 || dist <= 0.12) {
         return INFINITY;
     }
 
@@ -283,40 +280,116 @@ static double candidate_cost(double q1_deg, double q2_deg, const double q_now_de
     return cost;
 }
 
+static void dir_to_base_deg(const double v[3], const double limits_lo[2], const double limits_hi[2],
+                            double out_q[2]) {
+    double n = vec3_norm(v);
+    if (n < 1e-9) {
+        out_q[0] = 0.0;
+        out_q[1] = 0.0;
+        return;
+    }
+    out_q[0] = clampd(atan2(v[1], v[0]) * RAD_TO_DEG, limits_lo[0], limits_hi[0]);
+    out_q[1] = clampd(asin(clampd(v[2] / n, -1.0, 1.0)) * RAD_TO_DEG, limits_lo[1], limits_hi[1]);
+}
+
+static void consider_candidate(double q1_deg, double q2_deg, const double q_now_deg[SL_NUM_JOINTS],
+                               const double work[3], const double *goal_world,
+                               double target_m, double tol_m,
+                               double *best_cost, double best_q[2]) {
+    double c = candidate_cost(q1_deg, q2_deg, q_now_deg, work, goal_world, target_m, tol_m);
+    if (c < *best_cost) {
+        *best_cost = c;
+        best_q[0] = q1_deg;
+        best_q[1] = q2_deg;
+    }
+}
+
 bool sl_plan_base_pose(const double q_now_deg[SL_NUM_JOINTS], const double work[3],
                        const double *goal_world, double target_m, double tol_m,
                        const double limits_lo[2], const double limits_hi[2],
                        const double *previous_q, double out_best[2]) {
-    double best_c_cost = INFINITY;
-    double best_c[2] = { 0.0, 0.0 };
+    double best_cost = INFINITY;
+    double best_q[2] = { 0.0, 0.0 };
 
-    for (double q2 = limits_lo[1]; q2 <= limits_hi[1] + 1e-6; q2 += PLAN_GRID_DEG) {
-        for (double q1 = limits_lo[0]; q1 <= limits_hi[0] + 1e-6; q1 += PLAN_GRID_DEG) {
-            double c = candidate_cost(q1, q2, q_now_deg, work, goal_world, target_m, tol_m);
-            if (c < best_c_cost) {
-                best_c_cost = c;
-                best_c[0] = q1;
-                best_c[1] = q2;
-            }
-        }
-    }
-    double now_cost = candidate_cost(q_now_deg[0], q_now_deg[1], q_now_deg, work, goal_world, target_m, tol_m);
-    if (now_cost < best_c_cost) {
-        best_c_cost = now_cost;
-        best_c[0] = q_now_deg[0];
-        best_c[1] = q_now_deg[1];
-    }
+    consider_candidate(q_now_deg[0], q_now_deg[1], q_now_deg, work, goal_world,
+                       target_m, tol_m, &best_cost, best_q);
     double prev_cost = INFINITY;
     if (previous_q != NULL) {
         prev_cost = candidate_cost(previous_q[0], previous_q[1], q_now_deg, work, goal_world, target_m, tol_m);
-        if (prev_cost < best_c_cost) {
-            best_c_cost = prev_cost;
-            best_c[0] = previous_q[0];
-            best_c[1] = previous_q[1];
+        if (prev_cost < best_cost) {
+            best_cost = prev_cost;
+            best_q[0] = previous_q[0];
+            best_q[1] = previous_q[1];
         }
     }
 
-    if (!isfinite(best_c_cost)) {
+    /* Intersect arm sphere S(shoulder, L) with target-distance sphere S(work, R). */
+    double d[3] = { work[0], work[1], work[2] - SHOULDER_HEIGHT_M };
+    double D = vec3_norm(d);
+    double L = FRONT_LINK_M;
+    double R = target_m - EMITTER_OFFSET_M[2];
+
+    if (D > 1e-6) {
+        double u[3] = { d[0] / D, d[1] / D, d[2] / D };
+        double a = (L * L - R * R + D * D) / (2.0 * D);
+
+        if (fabs(a) < L) {
+            double r = sqrt(fmax(0.0, L * L - a * a));
+            double ref[3];
+            if (goal_world != NULL) {
+                memcpy(ref, goal_world, sizeof(ref));
+            } else {
+                double q1 = q_now_deg[0] * DEG_TO_RAD, q2 = q_now_deg[1] * DEG_TO_RAD;
+                ref[0] = cos(q1) * cos(q2);
+                ref[1] = sin(q1) * cos(q2);
+                ref[2] = sin(q2);
+            }
+            double proj = vec3_dot(ref, u);
+            double e1[3] = { ref[0] - proj * u[0], ref[1] - proj * u[1], ref[2] - proj * u[2] };
+            double e1n = vec3_norm(e1);
+            if (e1n < 1e-6) {
+                double fb[3] = { fabs(u[2]) < 0.9 ? 0.0 : 1.0, 0.0, fabs(u[2]) < 0.9 ? 1.0 : 0.0 };
+                double fproj = vec3_dot(fb, u);
+                e1[0] = fb[0] - fproj * u[0];
+                e1[1] = fb[1] - fproj * u[1];
+                e1[2] = fb[2] - fproj * u[2];
+                e1n = vec3_norm(e1);
+            }
+            e1[0] /= e1n; e1[1] /= e1n; e1[2] /= e1n;
+            double e2[3];
+            vec3_cross(u, e1, e2);
+
+            for (int k = 0; k < PLAN_ARC_SAMPLES; k++) {
+                double phi = (2.0 * M_PI * (double)k) / (double)PLAN_ARC_SAMPLES;
+                double cp = cos(phi), sp = sin(phi);
+                double v[3] = {
+                    a * u[0] + r * (cp * e1[0] + sp * e2[0]),
+                    a * u[1] + r * (cp * e1[1] + sp * e2[1]),
+                    a * u[2] + r * (cp * e1[2] + sp * e2[2])
+                };
+                double cand[2];
+                dir_to_base_deg(v, limits_lo, limits_hi, cand);
+                consider_candidate(cand[0], cand[1], q_now_deg, work, goal_world,
+                                   target_m, tol_m, &best_cost, best_q);
+            }
+        } else {
+            double sgn = a >= 0.0 ? 1.0 : -1.0;
+            double v[3] = { sgn * u[0], sgn * u[1], sgn * u[2] };
+            double cand[2];
+            if (hypot(v[0], v[1]) < 1e-3) {
+                cand[0] = goal_world != NULL
+                    ? clampd(atan2(goal_world[1], goal_world[0]) * RAD_TO_DEG, limits_lo[0], limits_hi[0])
+                    : q_now_deg[0];
+                cand[1] = clampd(v[2] >= 0.0 ? 90.0 : -90.0, limits_lo[1], limits_hi[1]);
+            } else {
+                dir_to_base_deg(v, limits_lo, limits_hi, cand);
+            }
+            consider_candidate(cand[0], cand[1], q_now_deg, work, goal_world,
+                               target_m, tol_m, &best_cost, best_q);
+        }
+    }
+
+    if (!isfinite(best_cost)) {
         if (previous_q != NULL) {
             out_best[0] = previous_q[0];
             out_best[1] = previous_q[1];
@@ -325,31 +398,16 @@ bool sl_plan_base_pose(const double q_now_deg[SL_NUM_JOINTS], const double work[
         return false;
     }
 
-    double fine_cost = INFINITY;
-    double fine_best[2] = { best_c[0], best_c[1] };
-    for (int j = -4; j <= 4; j++) {
-        double q2 = clampd(best_c[1] + (double)j, limits_lo[1], limits_hi[1]);
-        for (int i = -4; i <= 4; i++) {
-            double q1 = clampd(best_c[0] + (double)i, limits_lo[0], limits_hi[0]);
-            double c = candidate_cost(q1, q2, q_now_deg, work, goal_world, target_m, tol_m);
-            if (c < fine_cost) {
-                fine_cost = c;
-                fine_best[0] = q1;
-                fine_best[1] = q2;
-            }
-        }
-    }
-
     if (previous_q != NULL && isfinite(prev_cost)) {
         double keep = prev_cost - PLAN_SWITCH_MARGIN - PLAN_SWITCH_RATIO * prev_cost;
-        if (fine_cost > keep) {
+        if (best_cost > keep) {
             out_best[0] = previous_q[0];
             out_best[1] = previous_q[1];
             return true;
         }
     }
-    out_best[0] = fine_best[0];
-    out_best[1] = fine_best[1];
+    out_best[0] = best_q[0];
+    out_best[1] = best_q[1];
     return true;
 }
 
@@ -505,9 +563,9 @@ static void advance_joints(SlController *ctrl, double dt, const double aim_rates
     double follow[2] = { 0.0, 0.0 };
     if (base[0] != 0.0 || base[1] != 0.0) {
         SlWristAim before, after;
-        sl_solve_wrist_aim(ctrl->angles[0] * DEG_TO_RAD, ctrl->angles[1] * DEG_TO_RAD, work, 3, &before);
+        sl_solve_wrist_aim(ctrl->angles[0] * DEG_TO_RAD, ctrl->angles[1] * DEG_TO_RAD, work, &before);
         sl_solve_wrist_aim((ctrl->angles[0] + base[0]) * DEG_TO_RAD,
-                           (ctrl->angles[1] + base[1]) * DEG_TO_RAD, work, 3, &after);
+                           (ctrl->angles[1] + base[1]) * DEG_TO_RAD, work, &after);
         follow[0] = (after.q3_rad - before.q3_rad) * RAD_TO_DEG;
         follow[1] = (after.q4_rad - before.q4_rad) * RAD_TO_DEG;
         double max_f = fabs(follow[0]) > fabs(follow[1]) ? fabs(follow[0]) : fabs(follow[1]);

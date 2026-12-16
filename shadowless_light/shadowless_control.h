@@ -1,8 +1,8 @@
 /*
  * shadowless_control.h
  *
- * 4-axis hardware v7 kinematics, analytical wrist aiming IK, global J1/J2
- * base pose planner, and image-space lighting controller in C.
+ * 4-axis hardware v7 kinematics, analytical wrist aiming IK,
+ * sphere-intersection J1/J2 base pose planner, and image-space controller in C.
  */
 #ifndef SHADOWLESS_CONTROL_H
 #define SHADOWLESS_CONTROL_H
@@ -110,7 +110,7 @@ typedef struct {
 SlControllerConfig sl_default_config(void);
 void sl_forward_kinematics(const double q_rad[SL_NUM_JOINTS], double camera_yaw_deg, SlKinematics *out);
 void sl_solve_wrist_aim(double q1_rad, double q2_rad, const double target_world[3],
-                        int iterations, SlWristAim *out);
+                        SlWristAim *out);
 bool sl_plan_base_pose(const double q_now_deg[SL_NUM_JOINTS], const double work[3],
                        const double *goal_world, double target_m, double tol_m,
                        const double limits_lo[2], const double limits_hi[2],
