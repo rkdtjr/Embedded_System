@@ -122,8 +122,10 @@ void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFea
         float hs = (hd->side == 'L' ? 1.0f : -1.0f) * (float)p->palm_sign;
         if (fabsf(pa) < 0.2f * palm * palm) o->palm_up = -1;
         else o->palm_up = pa * hs < 0 ? 1 : 0;
-        float l517 = fabsf(q[5].x - q[17].x);               /* 좌우 성분만: 받침으로 줄일 수 있는 부분 */
-        o->line_ratio = palm > 1.0f ? fminf(1.4f * l517 / palm, 1.0f) : 1.0f;
+        int lb = (p->line_b > 12.5) ? 17 : 9;                 /* 5-17 (손바닥 폭 ~0.7 x 손바닥 길이) 또는 5-9 (그 1/3) */
+        float lsc = lb == 17 ? 1.4f : 4.2f;
+        float l5b = fabsf(q[5].x - q[lb].x);                  /* 좌우 성분만: 받침으로 줄일 수 있는 부분 */
+        o->line_ratio = palm > 1.0f ? fminf(lsc * l5b / palm, 1.0f) : 1.0f;
     }
 
     for (int i = 0; i < 5; i++) {

@@ -610,12 +610,12 @@ static void test_light_seek(void)
  * (make_hand는 손가락이 위, 5-17이 가로라 가로로 줄이면 5-17만 짧아지고 손바닥 길이 0-9는 그대로) */
 typedef struct { double P, r0, r1; int moves; } Seek3Res;
 
-static Seek3Res seek3_run(double e, double side_sign, double rot)
+static Seek3Res seek3_run(double e, double side_sign, double rot, double lb)
 {
     LampParams p;
     lamp_params_default(&p);
     p.require_pinch = 0;  p.k_dist = 0;  p.light_mode = 3;  p.side_sign = side_sign;  p.pit_relief_deg = 999;
-    p.target_mode = TARGET_PALM;
+    p.target_mode = TARGET_PALM;  p.line_b = lb;
     LampCtrl c;
     lamp_init(&c, &p, 0);
     LampOutput o;
@@ -657,8 +657,8 @@ static Seek3Res seek3_run(double e, double side_sign, double rot)
 
 static void test_light_line(void)
 {
-    Seek3Res a = seek3_run(20, 1, 0), b = seek3_run(20, -1, 0), m = seek3_run(-30, 1, 0), z = seek3_run(3, 1, 0);
-    Seek3Res v = seek3_run(20, 1, 80);   /* 손가락이 화면 옆을 가리킴: 5-17이 위아래로 벌어짐 -> 받침으로 못 고침 */
+    Seek3Res a = seek3_run(20, 1, 0, 17), b = seek3_run(20, -1, 0, 17), m = seek3_run(-30, 1, 0, 17), z = seek3_run(3, 1, 0, 17);
+    Seek3Res v = seek3_run(20, 1, 80, 17), n9 = seek3_run(20, 1, 0, 9);   /* 손가락이 화면 옆을 가리킴: 5-17이 위아래로 벌어짐 -> 받침으로 못 고침 */
     printf("  line: e+20 base %+.0f ratio %.2f->%.2f (%d moves) | first guess other way %+.0f (%d) | e-30 %+.0f %.2f->%.2f (%d) | already lined up %+.0f (%d) | 5-17 up-down ratio %.2f (%d)\n",
            a.P, a.r0, a.r1, a.moves, b.P, b.moves, m.P, m.r0, m.r1, m.moves, z.P, z.moves, v.r0, v.moves);
     CHECK(fabs(a.P - 20) < 6 && fabs(b.P - 20) < 6, "goes to where 5 and 17 line up (%+.0f, %+.0f)", a.P, b.P);
@@ -666,6 +666,8 @@ static void test_light_line(void)
     CHECK(a.r1 < 0.2 && m.r1 < 0.2, "ratio becomes small (%.2f, %.2f)", a.r1, m.r1);
     CHECK(z.moves == 0, "already lined up: does not move (%d)", z.moves);
     CHECK(v.moves == 0, "5-17 apart only up-down: base cannot help, does not move (%d)", v.moves);
+    printf("  line 5-9: base %+.0f ratio %.2f->%.2f (%d moves)\n", n9.P, n9.r0, n9.r1, n9.moves);
+    CHECK(fabs(n9.P - 20) < 6 && n9.moves < 8, "5-9 line-up too (%+.0f, %d)", n9.P, n9.moves);
     CHECK(a.moves < 8 && b.moves < 10 && m.moves < 8, "settles (%d %d %d)", a.moves, b.moves, m.moves);
 }
 
