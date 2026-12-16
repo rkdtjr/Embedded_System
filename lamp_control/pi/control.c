@@ -166,6 +166,21 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
         c->occ_f  += p->ema * (ft->occlusion  - c->occ_f);
     }
 
+    /* 갑자기 작아진 손: 가까이서 손 일부(손가락 등)를 작은 손으로 잘못 잡으면 손바닥이 0.3초 안에 절반 아래로 준다.
+     * 실제로 멀어지는 손은 이렇게 빨리 줄지 않는다. 이때 "멀다"고 보고 팔을 내리면 손에 더 붙어 더 잘못 잡으므로,
+     * 손바닥이 정상 크기(p_lo 이상)로 돌아오거나 손을 놓치거나 shrink_lock_ms가 지날 때까지 다가가지 않는다. */
+    if (p->shrink_ratio > 0) {
+        float ref = 0;
+        for (int k = 0; k < 16; k++)
+            if (c->palm_ht[k] && f->t_cap_ms - c->palm_ht[k] <= (int64_t)p->shrink_win_ms && c->palm_h[k] > ref)
+                ref = c->palm_h[k];
+        if (ref > p->p_mid && ft->palm_ratio < p->shrink_ratio * ref) { c->shrink_lock = 1; c->shrink_ms = f->t_cap_ms; }
+        if (c->shrink_lock && (c->palm_f >= p->p_lo || f->t_cap_ms - c->shrink_ms > (int64_t)p->shrink_lock_ms))
+            c->shrink_lock = 0;
+        c->palm_h[c->palm_hi] = ft->palm_ratio;  c->palm_ht[c->palm_hi] = f->t_cap_ms;
+        c->palm_hi = (c->palm_hi + 1) % 16;
+    }
+
     /* L3b 거리: 범위를 벗어난 상태가 이어지면 켜고, 가운데 근처로 오면 끔 */
     int out = c->palm_f < p->p_lo || c->palm_f > p->p_hi || ft->in_view < p->in_view_min;
     c->dist_count = out ? c->dist_count + 1 : 0;
@@ -197,8 +212,24 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
     if (c->occ_count >= p->occ_confirm && c->yaw_pref == 0.0) {
         double s = sgn(ft->work_x - ft->center_x);            /* 손이 왼쪽이면 +1: 카메라를 오른쪽으로 */
         if (s == 0) s = 1;
+        if (p->side_release_deg > 0) {                         /* 방향은 이번 추적 동안 한 번만 정한다 */
+            if (c->side_dir == 0) c->side_dir = s;
+            s = c->side_dir;
+            c->side_yaw0 = c->yaw_eff_t;  c->side_pit0 = c->pit_eff_t;
+        }
         c->yaw_pref = -s * p->yaw_sign * p->side_deg;
         c->occ_count = 0;
+    }
+    if (p->side_release_deg > 0) {
+        /* 손이 다른 곳으로 크게 옮겼을 때만 푼다 (작업 중 손 흔들림으로는 안 풀림).
+         * 몸통이 움직이는 동안의 목표 변화는 환산 비율(kb, ka) 오차 때문이라 기준점을 같이 옮긴다. */
+        if (fabs(c->j.vel[J_BASE]) > 1.0 || fabs(c->j.vel[J_ARM]) > 1.0) {
+            c->side_yaw0 = c->yaw_eff_t;  c->side_pit0 = c->pit_eff_t;
+        }
+        if (c->yaw_pref != 0.0 &&
+            hypot(c->yaw_eff_t - c->side_yaw0, c->pit_eff_t - c->side_pit0) > p->side_release_deg)
+            c->yaw_pref = 0.0;
+        return;
     }
     /* 손이 한동안 움직이면 옆보기를 풀고 다시 판단.
      * 몸통이 움직이는 동안의 목표 변화는 환산 비율 오차 때문이라 손의 움직임으로 세지 않는다. */
@@ -231,6 +262,7 @@ static void track_tick(LampCtrl *c, double dt)
     } else if (c->dist_active && c->palm_f > 1e-3) {
         double lr = log(c->palm_f / p->p_mid);
         if (c->feat.in_view < p->in_view_min && lr < 0.15) lr = 0.15;   /* 손바닥이 잘리면 올림 */
+        if (lr < 0 && c->shrink_lock) lr = 0;   /* 갑자기 작아진 손: 다가가지 않음 (멀어지는 쪽은 막지 않음) */
         rate_a = p->arm_up_sign * p->k_dist * lr;
     }
     rate_a = clampd(rate_a, -p->body_vmax, p->body_vmax);
@@ -270,6 +302,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
                 for (int i = 0; i < LAMP_NJ; i++) c->j.goal[i] = c->j.cmd[i];
                 c->dist_active = 0;  c->dist_count = 0;  c->occ_count = 0;
                 c->feat_init = 0;  c->hist_n = 0;  c->yaw_pref = 0.0;  c->move_count = 0;
+                c->shrink_lock = 0;  memset(c->palm_ht, 0, sizeof(c->palm_ht));  c->side_dir = 0;
             }
             c->st = ST_TRACK;
             c->feat = ft;
@@ -296,9 +329,10 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
             for (int i = 0; i < LAMP_NJ; i++) c->j.goal[i] = c->j.cmd[i];   /* 그 자리에 멈춤 */
         break;
     case ST_IDLE:
-        /* 넓게 보기: 손을 오래 못 찾으면 팔을 올리고 헤드를 바로 아래로 (시야가 넓어짐) */
+        /* 넓게 보기: 손을 오래 못 찾으면 팔을 올리고 헤드를 바로 아래로 (시야가 넓어짐).
+         * search_arm은 arm_up_sign +1 기준 각도. 실물처럼 팔 방향이 반대(-1)면 홈 반대쪽으로 바꿔 올린다. */
         if (!c->homing && p->search_arm > 0 && now_ms - c->last_seen_ms > p->search_ms) {
-            joints_set_goal(&c->j, p, J_ARM, p->search_arm);
+            joints_set_goal(&c->j, p, J_ARM, p->home[J_ARM] + p->arm_up_sign * (p->search_arm - p->home[J_ARM]));
             joints_set_goal(&c->j, p, J_HPIT, p->home[J_HPIT]);
             joints_set_goal(&c->j, p, J_HYAW, p->home[J_HYAW]);
         }

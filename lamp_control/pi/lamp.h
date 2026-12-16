@@ -63,9 +63,12 @@ typedef struct {
 
     /* L3a 조준 */
     double aim_gain, aim_deadband_deg;
-    double servo_lag_ms;      /* 명령 뒤 서보가 실제로 따라오기까지 걸리는 시간. 촬영 순간 자세를 이만큼 이전 명령으로 본다 */
+    double servo_lag_ms;
+    double shrink_ratio;      /* 손바닥이 shrink_ms_win 안에 이 비율 아래로 줄면 잘못 잡은 것으로 봄 (0이면 끔) */
+    double shrink_win_ms, shrink_lock_ms;
+    double side_release_deg;  /* >0: 옆보기는 손이 이 각도 넘게 옮겨야 풀림, 방향은 손을 놓칠 때까지 유지. 0: 손이 잠깐 움직이면 풀림 */      /* 명령 뒤 서보가 실제로 따라오기까지 걸리는 시간. 촬영 순간 자세를 이만큼 이전 명령으로 본다 */
     double aim_blend;         /* 조준점: 작업 지점(0) ~ 손바닥 중심(1) 사이 */
-    double search_arm, search_ms;  /* 손을 못 찾으면 이 ARM 각도로 올려 넓게 봄 (0이면 끔) */
+    double search_arm, search_ms;  /* 손을 못 찾으면 이 ARM 각도로 올려 넓게 봄 (0이면 끔). arm_up_sign +1 기준, -1이면 홈 반대쪽 */
 
     /* L3b 거리 (손바닥 크기 / 영상 높이) */
     double p_lo, p_hi, p_mid, p_tol, k_dist, dist_confirm, in_view_min;
@@ -135,6 +138,11 @@ typedef struct {
     VisionFrame fr;           /* 마지막 프레임 */
     int     have_frame, new_frame;
     int64_t last_frame_ms, last_seen_ms;
+    float   palm_h[16];       /* 최근 손바닥 크기(원값)와 촬영 시각: 갑자기 작아졌는지 보기 */
+    int64_t palm_ht[16];
+    int     palm_hi;
+    int     shrink_lock;      /* 갑자기 작아진 뒤 다가가기 멈춤 */
+    int64_t shrink_ms;
 
     int     pinch;            /* 핀치 히스테리시스 상태 */
     float   prev_cx, prev_cy; int has_prev;
@@ -151,6 +159,8 @@ typedef struct {
     int     dist_active, dist_count;
     int     occ_count;
     double  yaw_pref;         /* 원하는 헤드 요 (도). 0이면 바로 위에서, 아니면 옆에서 봄 */
+    double  side_dir;         /* 이번 추적에서 정한 옆보기 방향 (+1/-1, 0이면 아직 안 정함) */
+    double  side_yaw0, side_pit0;   /* 옆보기를 켰을 때의 조준 목표 (손이 얼마나 옮겼는지 재는 기준) */
 
     HandFeat feat;
     int64_t latency_ms;

@@ -212,6 +212,91 @@ static void test_control(void)
     CHECK(o.state == ST_TRACK, "pinch -> TRACK (%s)", lamp_state_name(o.state));
 }
 
+/* 손바닥이 갑자기 작아지면(가까이서 잘못 잡음) 팔이 다가가지 않는다. 천천히 작아지면 다가간다. */
+static double arm_after(double shrink_ratio, double t_shrink_s)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.arm_up_sign = -1;  p.shrink_ratio = shrink_ratio;
+    p.pit_relief_deg = 999;  p.k_off = 0;  p.behind_deg = 999;  p.occ_trigger = 999;   /* 거리 동작만 본다 */
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    Hand hd;
+    VisionFrame f;
+    double arm0 = 0;
+    for (int k = 0; k < 50 * 9; k++) {                 /* 50 Hz, 9 s: 큰 손 2 s -> 작아짐 -> 작은 손 */
+        double t = k * 0.02, s;
+        if (t < 2.0) s = 3.6;                          /* palm 약 0.63 */
+        else if (t < 2.0 + t_shrink_s) s = 3.6 - (3.6 - 1.3) * (t - 2.0) / t_shrink_s;
+        else s = 1.3;                                  /* palm 약 0.23 */
+        if (k % 2 == 0) {
+            make_hand(&hd, 320, (float)(240 + 60 * s), (float)s);
+            frame_with(&f, k, k * 20, &hd);
+            lamp_on_frame(&c, &f, k * 20);
+        }
+        lamp_step(&c, k * 20, 0.02, &o);
+        if (k == 50 * 2 + 10) arm0 = o.cmd[J_ARM];
+    }
+    return o.cmd[J_ARM] - arm0;                        /* + = 숙임(다가감), arm_up_sign -1 */
+}
+
+static void test_shrink_lock(void)
+{
+    double sudden_off = arm_after(0.0, 0.1), sudden_on = arm_after(0.55, 0.1), slow_on = arm_after(0.55, 4.0);
+    CHECK(sudden_off > 5, "without lock a sudden small hand pulls the arm in (%.1f)", sudden_off);
+    CHECK(fabs(sudden_on) < 1, "lock: sudden small hand does not pull the arm in (%.1f)", sudden_on);
+    CHECK(slow_on > 5, "lock: a hand that moves away slowly is still followed (%.1f)", slow_on);
+}
+
+/* 옆에서 보기(side_release_deg > 0): 작은 흔들림으로는 안 풀리고, 크게 옮기면 풀리며, 방향은 유지.
+ * 간단한 카메라 모델: 손 방향(환산 각도)과 카메라 방향의 차이만큼 영상에서 손이 벗어난다.
+ * 실제 몸통 환산 비율은 제어기 값과 일부러 다르게 둔다(kb 0.8 -> 실제 0.65). */
+static void test_side_sticky(void)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.occ_trigger = -1;           /* 늘 가려진 것으로 봄 */
+    p.k_dist = 0;  p.side_deg = 40;  p.side_release_deg = 20;
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    memset(&o, 0, sizeof(o));
+    for (int i = 0; i < LAMP_NJ; i++) o.cmd[i] = p.home[i];
+    Hand hd;
+    VisionFrame f;
+    HandFeat ft;
+    make_hand(&hd, 320, 400, 2.0f);                    /* 조준점이 영상의 어디에 오는지 한 번 재 둔다 */
+    features_compute(&hd, 640, 480, &p, &ft);
+    double ax0 = ft.work_x + p.aim_blend * (ft.center_x - ft.work_x) - 320;
+    double ay0 = ft.work_y + p.aim_blend * (ft.center_y - ft.work_y) - 400;
+    double fpx = 240.0 / tan(p.fovy_deg / 2 * 3.14159265358979 / 180);
+    double pref_still = 0, pref_jitter = 1, pref_moved = 1, pref_again = 0;
+    for (int k = 0; k < 50 * 20; k++) {
+        double t = k * 0.02, hx = 0, hy = 0;           /* 손 방향 (환산 각도, 도) */
+        if (t >= 8 && t < 12) hx = 3 * sin(t * 10);     /* 작업 중 흔들림 */
+        else if (t >= 12) hx = 35;                      /* 다른 곳으로 크게 옮김 */
+        double cy = (o.cmd[J_HYAW] - 90) + 0.65 * (o.cmd[J_BASE] - 90);
+        double cp = (o.cmd[J_HPIT] - 90) + 1.0 * (o.cmd[J_ARM] - 90);
+        double px = 320 + fpx * tan((hx - cy) * 3.14159265358979 / 180);
+        double py = 240 + fpx * tan((hy - cp) * 3.14159265358979 / 180);
+        if (k % 2 == 0) {
+            make_hand(&hd, (float)(px - ax0), (float)(py - ay0), 2.0f);
+            frame_with(&f, k, k * 20, &hd);
+            lamp_on_frame(&c, &f, k * 20);
+        }
+        lamp_step(&c, k * 20, 0.02, &o);
+        if (k == 50 * 8 - 1) pref_still = c.yaw_pref;
+        if (t >= 8 && t < 12 && c.yaw_pref != pref_still) pref_jitter = c.yaw_pref;
+        if (t >= 12 && t < 14 && c.yaw_pref == 0) pref_moved = 0;
+        if (k == 50 * 20 - 1) pref_again = c.yaw_pref;
+    }
+    CHECK(fabs(pref_still) == 40, "still and occluded -> side view %.0f", pref_still);
+    CHECK(pref_jitter == 1, "small jitter keeps side view (%.0f)", pref_jitter);
+    CHECK(pref_moved == 0, "large move releases side view");
+    CHECK(pref_again == pref_still, "same side chosen again (%.0f vs %.0f)", pref_again, pref_still);
+}
+
 static void test_params(void)
 {
     LampParams p;
@@ -230,6 +315,8 @@ int main(void)
     test_features();
     test_joints();
     test_control();
+    test_shrink_lock();
+    test_side_sticky();
     test_params();
     printf("%d/%d checks passed\n", checks - fails, checks);
     return fails ? 1 : 0;
