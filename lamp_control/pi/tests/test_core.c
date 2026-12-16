@@ -610,7 +610,7 @@ static void test_light_seek(void)
  * (make_hand는 손가락이 위, 5-17이 가로라 가로로 줄이면 5-17만 짧아지고 손바닥 길이 0-9는 그대로) */
 typedef struct { double P, r0, r1; int moves; } Seek3Res;
 
-static Seek3Res seek3_run(double e, double side_sign)
+static Seek3Res seek3_run(double e, double side_sign, double rot)
 {
     LampParams p;
     lamp_params_default(&p);
@@ -624,7 +624,7 @@ static Seek3Res seek3_run(double e, double side_sign)
     Hand hd;
     VisionFrame f;
     HandFeat ft;
-    make_hand(&hd, 320, 400, 2.0f);
+    make_hand_rot(&hd, 320, 400, 2.0f, rot);
     features_compute(&hd, 640, 480, &p, &ft);
     double ax0 = ft.work_x - 320, ay0 = ft.work_y - 400;
     double fpx = 240.0 / tan(p.fovy_deg / 2 * 3.14159265358979 / 180);
@@ -638,7 +638,7 @@ static Seek3Res seek3_run(double e, double side_sign)
         double px = 320 + fpx * tan((0 - cy) * 3.14159265358979 / 180);
         double py = 240 + fpx * tan((0 - cp) * 3.14159265358979 / 180);
         if (k % 2 == 0) {
-            make_hand(&hd, (float)(px - ax0), (float)(py - ay0), 2.0f);
+            make_hand_rot(&hd, (float)(px - ax0), (float)(py - ay0), 2.0f, rot);
             double P = o.cmd[J_BASE] - 90;
             double sq = 0.03 + fabs(sin((P - e) * 3.14159265358979 / 180));
             for (int i = 0; i < LAMP_NLM; i++) hd.p[i].x = (float)(px + (hd.p[i].x - px) * sq);
@@ -657,13 +657,15 @@ static Seek3Res seek3_run(double e, double side_sign)
 
 static void test_light_line(void)
 {
-    Seek3Res a = seek3_run(20, 1), b = seek3_run(20, -1), m = seek3_run(-30, 1), z = seek3_run(3, 1);
-    printf("  line: e+20 base %+.0f ratio %.2f->%.2f (%d moves) | first guess other way %+.0f (%d) | e-30 %+.0f %.2f->%.2f (%d) | already lined up %+.0f (%d)\n",
-           a.P, a.r0, a.r1, a.moves, b.P, b.moves, m.P, m.r0, m.r1, m.moves, z.P, z.moves);
+    Seek3Res a = seek3_run(20, 1, 0), b = seek3_run(20, -1, 0), m = seek3_run(-30, 1, 0), z = seek3_run(3, 1, 0);
+    Seek3Res v = seek3_run(20, 1, 80);   /* 손가락이 화면 옆을 가리킴: 5-17이 위아래로 벌어짐 -> 받침으로 못 고침 */
+    printf("  line: e+20 base %+.0f ratio %.2f->%.2f (%d moves) | first guess other way %+.0f (%d) | e-30 %+.0f %.2f->%.2f (%d) | already lined up %+.0f (%d) | 5-17 up-down ratio %.2f (%d)\n",
+           a.P, a.r0, a.r1, a.moves, b.P, b.moves, m.P, m.r0, m.r1, m.moves, z.P, z.moves, v.r0, v.moves);
     CHECK(fabs(a.P - 20) < 6 && fabs(b.P - 20) < 6, "goes to where 5 and 17 line up (%+.0f, %+.0f)", a.P, b.P);
     CHECK(fabs(m.P + 30) < 6, "other side (%+.0f)", m.P);
     CHECK(a.r1 < 0.2 && m.r1 < 0.2, "ratio becomes small (%.2f, %.2f)", a.r1, m.r1);
     CHECK(z.moves == 0, "already lined up: does not move (%d)", z.moves);
+    CHECK(v.moves == 0, "5-17 apart only up-down: base cannot help, does not move (%d)", v.moves);
     CHECK(a.moves < 8 && b.moves < 10 && m.moves < 8, "settles (%d %d %d)", a.moves, b.moves, m.moves);
 }
 

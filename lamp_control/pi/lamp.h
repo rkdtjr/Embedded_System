@@ -121,7 +121,8 @@ typedef struct {
     float hand_area;  /* 손 21점 볼록 껍질 넓이 / 화면 높이^2 */
     float palm_area;  /* 손바닥 다각형(손목, 엄지 뿌리, 손가락 뿌리 4개) 넓이 / 화면 높이^2 */
     int   palm_up;    /* 1: 손바닥이 카메라 쪽, 0: 손등, -1: 옆으로 섬(판단 안 함) */
-    float line_ratio; /* 화면 속 검지 뿌리(5)-새끼 뿌리(17) 길이 x1.4 / 손바닥 길이. 0이면 두 점이 한 시선 위에 겹침 */
+    float line_ratio; /* 화면 속 검지 뿌리(5)-새끼 뿌리(17)의 좌우 거리 x1.4 / 손바닥 길이. 0이면 좌우로 겹침
+                         (받침은 카메라를 좌우로만 옮겨서 위아래 차이는 보지 않음) */
 } HandFeat;
 
 void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFeat *out);
