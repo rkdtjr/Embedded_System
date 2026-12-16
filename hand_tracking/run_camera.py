@@ -27,8 +27,17 @@ def open_source(src, w, h):
     if src == "picam":
         from picamera2 import Picamera2
         cam = Picamera2()
+        # 센서 전체 화각을 쓰는 모드를 고른다. 그냥 두면 출력 크기에 가까운 모드(IMX708 1536x864)를 고르는데,
+        # 그 모드는 센서 가운데 2/3만 읽어서 화각이 좁아지고 손이 쉽게 화면을 넘친다.
+        # 가로세로 비율도 센서(16:9)와 같아야 위아래·좌우가 잘리지 않는다 (C의 fovy_deg는 전체 세로 화각 기준).
+        full = max(cam.sensor_modes, key=lambda m: (m["crop_limits"][2] * m["crop_limits"][3], m["fps"]))
+        fw, fh = full["size"]
+        if abs(w / h - fw / fh) > 0.02:
+            print(f"[camera] {w}x{h}는 센서 비율({fw}x{fh})과 달라 화각이 잘림. 640x{round(640 * fh / fw)} 권장")
         # 'RGB888'은 메모리에 B, G, R 순서로 놓임 -> 아래에서 RGB로 바꿈
-        cam.configure(cam.create_preview_configuration(main={"size": (w, h), "format": "RGB888"}))
+        cam.configure(cam.create_preview_configuration(main={"size": (w, h), "format": "RGB888"},
+                                                       sensor={"output_size": (fw, fh), "bit_depth": full["bit_depth"]}))
+        print(f"[camera] 센서 모드 {fw}x{fh} ({full['fps']:.0f}fps, 전체 화각), 출력 {w}x{h}")
         cam.start()
         time.sleep(1.0)
 
@@ -75,7 +84,7 @@ def main():
     ap.add_argument("--kp6", default="models/kp6v4.onnx")
     ap.add_argument("--presence", type=float, default=0.3, help="roi/kp6: 이보다 낮으면 놓친 것으로")
     ap.add_argument("--source", default="picam")
-    ap.add_argument("--size", default="640x480")
+    ap.add_argument("--size", default=None, help="기본: Pi 카메라 640x360(센서 16:9 전체 화각), 그 외 640x480")
     ap.add_argument("--show", action="store_true")
     ap.add_argument("--mirror", action="store_true", help="화면 표시만 좌우 반전")
     ap.add_argument("--no-send", action="store_true")
@@ -86,7 +95,7 @@ def main():
     ap.add_argument("--record", default="", help="표시 화면을 이 mp4로 녹화 (+ 같은 이름_raw.mp4에 원본)")
     ap.add_argument("--snap-every", type=float, default=1.0, help="저장 간격(초)")
     a = ap.parse_args()
-    w, h = map(int, a.size.split("x"))
+    w, h = map(int, (a.size or ("640x360" if a.source == "picam" else "640x480")).split("x"))
 
     def build(kind, presence):
         if kind == "mediapipe":
