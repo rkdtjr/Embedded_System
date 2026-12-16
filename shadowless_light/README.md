@@ -51,7 +51,7 @@
 ## 3. Raspberry Pi 5
 
 ```bash
-gcc -O2 -Wall -o shadowless_ctrl shadowless_ctrl.c -lwiringPi -lpthread -lm
+gcc -O2 -Wall -o shadowless_ctrl shadowless_ctrl.c shadowless_control.c -lwiringPi -lpthread -lm
 ```
 
 ## 4. 실행 순서

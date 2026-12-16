@@ -7,9 +7,19 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import math
+
 from shadowless_ai.backends.base import HandDetectorBackend
 from shadowless_ai.camera import CameraSource, LatestWebcam, OpenCVCameraSource, PiCamera2Source
-from shadowless_ai.image_control import ImageController
+from shadowless_ai.hardware_constants import CAMERA_FOVY_DEG
+from shadowless_ai.image_control import (
+    PALM_IN_VIEW_MIN,
+    ImageController,
+    extract_plane_uv,
+    light_axis_camera,
+    palm_distance_mm,
+    palm_points_in_view,
+)
 from shadowless_ai.socket_tx import ControlSocketSender
 from shadowless_ai.tracker import HybridTargetTracker, TrackerOutput
 
@@ -202,6 +212,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--mp-pad", action="store_true")
 
     parser.add_argument("--track-mode", choices=["pinch", "always"], default="always")
+    parser.add_argument("--control-owner", choices=["c", "python"], default="c",
+                        help="c: send vision observations to shadowless_ctrl (C); python: solve joints in Python")
     parser.add_argument("--hand-scale", type=float, default=1.0)
     parser.add_argument("--light-axis", choices=["normal", "radial", "ulnar", "radial-thumb"],
                         default="radial-thumb")
@@ -261,14 +273,16 @@ def main() -> None:
     else:
         tracker.smooth_kpts_enabled = not args.no_filter
 
-    image_ctrl = ImageController(
-        target_mm=args.target_dist_mm,
-        tolerance_mm=args.distance_tolerance_mm,
-        hand_scale=args.hand_scale,
-        speed_deg_s=args.max_speed_deg_s,
-        camera_yaw_deg=args.camera_yaw_deg,
-        light_axis=args.light_axis,
-    )
+    image_ctrl = None
+    if args.control_owner == "python":
+        image_ctrl = ImageController(
+            target_mm=args.target_dist_mm,
+            tolerance_mm=args.distance_tolerance_mm,
+            hand_scale=args.hand_scale,
+            speed_deg_s=args.max_speed_deg_s,
+            camera_yaw_deg=args.camera_yaw_deg,
+            light_axis=args.light_axis,
+        )
     sender = ControlSocketSender(args.socket_path)
 
     start_t = time.monotonic()
@@ -297,11 +311,37 @@ def main() -> None:
             out = tracker.update(frame_rgb, detections, now)
 
             h, w = frame_rgb.shape[:2]
-            active, angles = image_ctrl.step(
-                out.target_xy if out.valid and not stale else None,
-                out.detection, w, h, now,
-            )
-            sender.send_joints(active, angles, ts_ms)
+            if image_ctrl is not None:
+                active, angles = image_ctrl.step(
+                    out.target_xy if out.valid and not stale else None,
+                    out.detection, w, h, now,
+                )
+                sender.send_joints(active, angles, ts_ms)
+            else:
+                live = out.valid and not stale and out.target_xy is not None and out.detection is not None
+                raw_dist = None
+                axis_cam = None
+                plane_uv = None
+                cropped = False
+                if live:
+                    focal = h / (2.0 * math.tan(math.radians(CAMERA_FOVY_DEG) / 2.0))
+                    raw_dist = palm_distance_mm(out.detection, focal, args.hand_scale)
+                    cropped = palm_points_in_view(out.detection, w, h) < PALM_IN_VIEW_MIN
+                    axis_cam = light_axis_camera(out.detection, args.light_axis)
+                    if axis_cam is None:
+                        plane_uv = extract_plane_uv(out.detection, args.light_axis)
+                sender.send_observation(
+                    valid=live,
+                    target_xy=out.target_xy if live else None,
+                    width=w,
+                    height=h,
+                    raw_distance_mm=raw_dist,
+                    palm_cropped=cropped,
+                    handedness=out.detection.handedness if live else None,
+                    axis_cam=axis_cam,
+                    plane_uv=plane_uv,
+                    timestamp_ms=ts_ms,
+                )
 
             dt = max(1e-4, now - prev_t)
             prev_t = now

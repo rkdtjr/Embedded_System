@@ -170,6 +170,18 @@ def palm_distance_mm(det: HandDetection, focal_px: float, hand_scale: float) -> 
     return focal_px / float(np.percentile(scales, 75))
 
 
+def extract_plane_uv(det: HandDetection, axis: str) -> np.ndarray | None:
+    """Return (5, 2) pixel coordinates for joints (5, 9, 13, 17, 2) when confident enough for plane-axis fallback."""
+    pts = det.landmarks_px
+    if axis == "normal" or pts is None or len(pts) < 21:
+        return None
+    conf = det.landmarks_conf
+    for i in _axis_joints(axis):
+        if conf is not None and conf[i] < .30:
+            return None
+    return np.asarray(pts[(5, 9, 13, 17, 2), :2], dtype=np.float64)
+
+
 def palm_points_in_view(det: HandDetection, width: int, height: int) -> int:
     pts = det.landmarks_px
     if pts is None or len(pts) < 21:
