@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from training.train_simcc_pose import camera_edge
+from training.pose_data import camera_edge
 from benchmarks.frame_boundary import background
 
 

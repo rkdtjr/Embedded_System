@@ -6,8 +6,4 @@ results/
 runs/
 *.task
 shadowless_ctrl
-
 *.egg-info/
-*.pt
-*.onnx
-*.zip

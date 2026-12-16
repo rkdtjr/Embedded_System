@@ -1,5 +1,22 @@
 # 공개 데이터 자동 벤치마크
 
+## 작업 중 손 추적 비교
+
+`data/hint/partial.zip`의 VAL 이미지를 사용한다. 다음 명령으로 두 상황을 함께 평가한다.
+
+```bash
+PYTHONPATH=src:. OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 .venv/bin/python -m benchmarks.task_pair
+```
+
+결과는 `results/grip_partial/index.html`, `summary.json`, `scores.json`에 저장된다. 재추론 없이 표와 HTML만 만들려면 `.venv/bin/python -m benchmarks.task_report`를 실행한다. 새 192px 정렬 SimCC 모델은 `--models MP Hybrid 경로.onnx --out results/새실험`으로 비교한다.
+
+- 물체를 쥔 손은 검증 사진에서 사전에 육안으로 선정한 `hint_grips.txt` 40건이다. 필기구와 식기 등을 포함하며 펜 전용 점수로 해석할 수 없다. 각 사진에서 정답 손 주변을 16대 9로 잘라 첫 추적 출력을 채점한다. 모델이 다른 손을 선택해도 정답 손으로 교체하지 않는다.
+- 부분 손은 다른 영상 출처에서 시드 42로 고른 40건이다. 정답이 21개 모두 있는 사진을 12프레임 동안 확대하고 최종 구도를 6프레임 더 유지한다. 손목 없이 한 손가락 또는 두 손가락의 관절만 남은 마지막 프레임을 각각 20건 채점한다. 실제 원근 변화나 손동작은 재현하지 않는다.
+- 모든 모델은 640×360 입력과 검출 기준 0.30을 사용한다. MP와 Hybrid는 실행 코드의 PostProcessor를, A0·A2는 회전 보정과 기존 관절 필터를 사용한다. 사례마다 필터를 초기화하고 15Hz로 시간을 모사한다. 카메라 지연과 서보 제어는 제외한다.
+- 관절 F1은 정답과 화면에 표시한 관절 수의 합으로 일치 수의 두 배를 나눈 뒤 사례별로 평균한다. 동일 번호이고 거리가 투영된 손 긴 변과 화면 높이 중 작은 값의 10% 이내면 일치한다. 가려져도 좌표가 있는 관절은 포함하며 미라벨 관절은 양쪽에서 제외한다. 출력이 없거나 이전 추적값을 유지한 경우 0점이다.
+
+## 기존 자세·크롭 회귀 평가
+
 프로젝트 루트에서 실행한다. 카메라 연결, 사용자 촬영, 수동 라벨 작업은 필요 없다. 현재 로컬에 hand-keypoints의 `data/datasets`와 FreiHAND의 `data/frei_eval/val_rgb.zip`이 준비되어 있다. 서버의 원본 ZIP과 투영 라벨로 검증 묶음을 다시 만들 때만 `python -m benchmarks.pack_frei_eval`을 쓴다.
 
 ```bash

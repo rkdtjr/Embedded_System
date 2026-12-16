@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Convert the aligned FPN 192 checkpoint exported by training/train_fpn.py.
+# Convert the aligned FPN A checkpoint exported by training/train_fpn.py.
 set -eu
 D=runs/simcc_pose/fpn_1216/crop
 mkdir -p "$D/ncnn"

@@ -7,7 +7,7 @@ import numpy as np
 from shadowless_ai.backends.twostage_backend import TwoStageAmodalBackend, _softmax
 from shadowless_ai.camera import OpenCVCameraSource
 
-TITLE = 'Hand jitter | Cropfix + FPN 192'
+TITLE = 'Hand jitter | Cropfix + FPN A'
 POSES = ['Normal / open', 'Normal / pinch', 'Close / open', 'Close / pinch']
 MODES = ['live', 'fixed_box', 'fixed_angle', 'fixed_both']
 ROOT = Path('runs/simcc_pose')

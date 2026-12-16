@@ -17,20 +17,6 @@ class ControlSocketSender:
         except OSError:
             pass
 
-    def send(
-        self,
-        valid: bool,
-        x: float,
-        y: float,
-        width: int,
-        height: int,
-        timestamp_ms: int,
-    ) -> None:
-        """Legacy 2D pixel target message."""
-        self._seq += 1
-        msg = f"{self._seq},{timestamp_ms},{int(valid)},{x:.1f},{y:.1f},{width},{height}\n"
-        self._send_raw(msg)
-
     def send_joints(
         self,
         valid: bool,

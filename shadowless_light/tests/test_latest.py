@@ -1,7 +1,11 @@
 from queue import Queue
+import threading
 from threading import Event
 import unittest
-from shadowless_ai.camera import LatestWebcam
+
+import numpy as np
+
+from shadowless_ai.camera import LatestWebcam, PiCamera2Source
 
 
 class TestLatest(unittest.TestCase):
@@ -41,3 +45,14 @@ class TestLatest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'Webcam capture'):
             cam.read()
         cam.close()
+
+    def test_picam_no_duplicate_frame(self):
+        source = object.__new__(PiCamera2Source)
+        source._cond = threading.Condition()
+        source._running = True
+        source._latest_rgb = np.zeros((2, 2, 3))
+        source._latest_ts = 1.0
+        source._last_read_seq = 0
+        source._seq = 1
+        self.assertTrue(source.read()[0])
+        self.assertEqual(source.read(), (False, None))

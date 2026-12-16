@@ -40,7 +40,7 @@ class TestPalmTracking(unittest.TestCase):
 
     def test_tracking_preserves_metric_vectors(self):
         det = hand()
-        tracker = HybridTargetTracker(track_mode="always", coast_timeout_sec=0.)
+        tracker = HybridTargetTracker(track_mode="always")
         frame = np.zeros((360, 640, 3), np.uint8)
         out = tracker.update(frame, [det], 0.)
         np.testing.assert_allclose(out.detection.world_landmarks, det.world_landmarks)

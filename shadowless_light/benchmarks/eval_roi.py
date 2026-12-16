@@ -1,4 +1,4 @@
-"""Evaluate a server-side ROI checkpoint under the aligned FPN benchmark settings."""
+"""Evaluate a server-side ROI checkpoint under the A0 benchmark settings."""
 from argparse import Namespace
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ from benchmarks import public_pose, hint_pose, frame_boundary
 from shadowless_ai.backends.twostage_backend import TwoStageAmodalBackend
 
 
-def main(test, run='roi_finetune'):
+def main(test, run='A1'):
     cv2.setNumThreads(1)
     args = Namespace(base=Path('data/datasets'),frei=Path('data/frei_eval/val_rgb.zip'),
                      count=40,seed=42,pairs=120)

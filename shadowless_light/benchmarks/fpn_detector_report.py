@@ -22,7 +22,7 @@ def main():
     data = [dict(load(n,'public'),**load(n,'hint')) for n in names]
     checks = [load(n,'boundary') for n in names[:3]]
     lines = ['# 검출기별 손 자세 성능','',
-        '손 방향 정렬과 FPN SimCC 192를 고정하고 YOLO 256 검출기만 교체했다. MediaPipe는 독립 실행한 기존 결과다. 모든 점수는 정지 이미지 기준이다.',
+        'A 모델의 방향 정렬과 FPN SimCC 192를 고정하고 YOLO 256 검출기만 교체했다. MediaPipe는 독립 실행한 기존 결과다. 모든 점수는 정지 이미지 기준이다.',
         '', '## 손끝 PCK@0.05 (%)', '',
         '원본 손 상자 긴 변의 5% 이내를 정답으로 집계했다. 미검출은 오답이다. 근접은 원본 폭과 높이에 대한 크롭 비율이며 경계는 손 상자의 잘림 비율이다. 실제 근거리 원근 왜곡은 측정하지 않는다.']
     for mode in ['tips','coverage']:

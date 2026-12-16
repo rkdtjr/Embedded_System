@@ -1,4 +1,4 @@
-"""Measure actual Cropfix + FPN 192 on a V4L2 webcam, saving timings only."""
+"""Measure actual Cropfix + FPN A on a V4L2 webcam, saving timings only."""
 from pathlib import Path
 import argparse
 from time import monotonic
@@ -81,7 +81,7 @@ def profile(args):
     print(cam._cap.getBackendName(),cam._cap.get(cv2.CAP_PROP_BUFFERSIZE),cam._cap.get(cv2.CAP_PROP_FPS))
     if args.latest:
         cam=LatestWebcam(cam)
-    window='FPN 192 - webcam timing - Q stops'
+    window='FPN A - webcam timing - Q stops'
     if args.frames:
         window='Public hand test - camera timing only'
     try:

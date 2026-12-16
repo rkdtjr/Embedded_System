@@ -25,15 +25,12 @@ class TestImageControl(unittest.TestCase):
     def test_defaults_and_optional_landmarker(self):
         base = ["--model-path", "detector", "--backend", "twostage"]
         opts = parse_args(base)
-        self.assertEqual((opts.control_mode, opts.target_dist_mm), ("image2d", 336.))
-        self.assertEqual(opts.backend, "twostage")
+        self.assertEqual((opts.backend, opts.target_dist_mm), ("twostage", 336.))
         hybrid = parse_args(base + ["--mp-hybrid", "--align", "--smooth-rotation",
                                     "--yolo-threads", "2"])
         self.assertEqual(hybrid.backend, "hybrid")
         self.assertEqual((hybrid.conf, hybrid.mp_presence_conf), (.30, .30))
         self.assertFalse(hybrid.smooth_rotation)
-        world = parse_args(base + ["--control-mode", "world4axis"])
-        self.assertEqual(world.target_dist_mm, 210.)
 
     def test_size_feedback_and_hold(self):
         ctrl = ImageController(target_mm=336., tolerance_mm=20., hand_scale=1.,

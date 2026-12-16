@@ -28,12 +28,18 @@ class SpatialFPN(nn.Module):
         self.vis = nn.Linear(64,22 if full else 21)
         self.full = full
 
-    def forward(self,x):
+    def features(self,x):
         feats = self.body(x)[::-1]
         z = self.proj[0](feats[0])
-        state = self.vis(z.mean((2,3)))
+        pooled = z.mean((2,3))
         for i,block in enumerate(self.blocks):
             z = block(self.proj[i+1](feats[i+1])+F.interpolate(z,scale_factor=2,mode='nearest'))
-        m = self.maps(z)
+        return self.maps(z), pooled
+
+    def forward(self,x):
+        m, pooled = self.features(x)
+        state = self.vis(pooled)
         pose = self.x(m.mean(2)), self.y(m.mean(3)), state[:, :21]
         return (*pose, state[:, 21:]) if self.full else pose
+
+

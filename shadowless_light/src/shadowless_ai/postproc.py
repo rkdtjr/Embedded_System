@@ -24,12 +24,12 @@ def bone_ratios(pts: np.ndarray) -> np.ndarray:
 
 class PostProcessor:
     def __init__(self, *, min_cutoff: float = 1.5, beta: float = .06, hold_frames: int = 5,
-                 gate: float = .45, gate_warmup: int = 10):
-        """hold_frames: misses bridged with the last output (5 is about 0.17 s at 30 fps).
-        gate: drop a skeleton whose median log bone ratio differs from this hand's
-        usual one by more than this; 0 disables the check.
-        gate_warmup: good frames to learn the usual ratios before gating."""
+                 gate: float = .45, gate_warmup: int = 10, smooth: bool = True):
+        """Drop implausible 3D skeletons, bridge short gaps, and smooth 2D/3D landmarks."""
         self._filter = OneEuroFilterArray(min_cutoff=min_cutoff, beta=beta)
+        self._world_filter = OneEuroFilterArray(min_cutoff=min_cutoff, beta=beta)
+        self._z_filter = OneEuroFilterArray(min_cutoff=min_cutoff, beta=beta)
+        self.smooth_enabled = smooth
         self.hold_frames, self.gate, self.gate_warmup = hold_frames, gate, gate_warmup
         self._ref = None
         self._n_ref = 0
@@ -37,8 +37,12 @@ class PostProcessor:
         self._miss = 0
         self.stats = {"out": 0, "hold": 0, "gated": 0, "none": 0}
 
+    def _reset_filters(self) -> None:
+        self._filter.reset()
+        self._world_filter.reset()
+        self._z_filter.reset()
+
     def _plausible(self, det: HandDetection) -> bool:
-        # Without image depth the 3D bone check cannot run.
         if not self.gate or det.landmarks_z is None or det.landmarks_px is None:
             return True
         # 3D keeps bone lengths when the hand is turned edge-on to the camera.
@@ -64,13 +68,26 @@ class PostProcessor:
             if self._last is not None and self._miss <= self.hold_frames:
                 self.stats["hold"] += 1
                 return [replace(self._last, hold=True, source_tag=f"{self._last.source_tag} hold")]
-            self._filter.reset()
+            self._reset_filters()
+            # Reset bone-ratio reference on full dropout so a poisoned warmup never deadlocks recovery.
+            self._ref = None
+            self._n_ref = 0
             self._last = None
             self.stats["none"] += 1
             return []
         self._miss = 0
-        if det.landmarks_px is not None:
-            det = replace(det, landmarks_px=self._filter.filter(det.landmarks_px[:, :2], t_sec))
+        if not self.smooth_enabled:
+            self._reset_filters()
+        else:
+            updates = {}
+            if det.landmarks_px is not None:
+                updates["landmarks_px"] = self._filter.filter(det.landmarks_px[:, :2], t_sec)
+            if det.world_landmarks is not None:
+                updates["world_landmarks"] = self._world_filter.filter(det.world_landmarks, t_sec)
+            if det.landmarks_z is not None:
+                updates["landmarks_z"] = self._z_filter.filter(det.landmarks_z, t_sec)
+            if updates:
+                det = replace(det, **updates)
         self._last = replace(det, hold=False)
         self.stats["out"] += 1
         return [self._last]

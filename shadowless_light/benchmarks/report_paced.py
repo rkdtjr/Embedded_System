@@ -13,7 +13,7 @@ if __name__ == '__main__':
             stats.extend(np.percentile(a[field],[50,95]))
         rows.append('| '+name+' | '+' | '.join(f'{x:.1f}' for x in stats)+' |')
     header=['FPS']+[f'{k} {p}' for k in ['수신','검출','자세','추론','좌표','GUI'] for p in ['P50','P95']]
-    text=['# FPN 192 CPU 비교','',
+    text=['# FPN A CPU 비교','',
           'WSL 웹캠 수신 직후 공개 손 이미지 30장을 반복 입력했다. 좌표와 GUI 지연은 웹캠 드라이버 시각부터 계산한 대체 입력 실험값이다. 실제 손의 움직임과 모니터 출력 지연은 포함하지 않는다. FPS 외 단위는 ms다.',
           '', '| 설정 | '+' | '.join(header)+' |','|---|'+'---:|'*len(header),*rows]
     print(*rows,sep='\n')

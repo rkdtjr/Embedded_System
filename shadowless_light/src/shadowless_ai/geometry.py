@@ -6,6 +6,7 @@ from shadowless_ai.backends.base import HandDetection
 
 PINCH_ENGAGE_RATIO = 0.45
 PINCH_RELEASE_RATIO = 0.65
+JOINT_MIN_CONF = 0.30
 
 
 @dataclass(slots=True)
@@ -30,11 +31,18 @@ def _cross2d(a: np.ndarray, b: np.ndarray) -> float:
     return float(a[0] * b[1] - a[1] * b[0])
 
 
-def _stable_work_point(pts: np.ndarray, hand_scale: float) -> tuple[np.ndarray, np.ndarray]:
+def _stable_work_point(
+    pts: np.ndarray,
+    hand_scale: float,
+    *,
+    use_rays: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
     """Blend fingertip midpoint with 2-joint ray intersection to prevent parallel-ray blowup."""
     p2, p4 = pts[2], pts[4]
     p6, p8 = pts[6], pts[8]
     midpoint = (p4 + p8) * 0.5
+    if not use_rays:
+        return midpoint.astype(np.float32), _normalize(p4 - p8)
 
     dir_thumb = _normalize(p4 - p2)
     dir_index = _normalize(p8 - p6)
@@ -84,11 +92,32 @@ def estimate_target(
         )
 
     pts = det.landmarks_px.astype(np.float32)
+    conf = det.landmarks_conf
     hand_scale_2d = float(np.linalg.norm(pts[9] - pts[0]))
     if hand_scale_2d < 1e-3:
         hand_scale_2d = float(
             np.hypot(det.bbox_xyxy[2] - det.bbox_xyxy[0], det.bbox_xyxy[3] - det.bbox_xyxy[1])
         ) * 0.5
+
+    tips_confident = conf is None or (float(conf[4]) >= JOINT_MIN_CONF and float(conf[8]) >= JOINT_MIN_CONF)
+    if not tips_confident:
+        confident = pts[conf >= JOINT_MIN_CONF]
+        if len(confident) > 0:
+            fallback = confident.mean(axis=0).astype(np.float32)
+        else:
+            fallback = np.array(
+                [0.5 * (det.bbox_xyxy[0] + det.bbox_xyxy[2]), 0.5 * (det.bbox_xyxy[1] + det.bbox_xyxy[3])],
+                dtype=np.float32,
+            )
+        return TargetEstimate(
+            valid=(track_mode == "always"),
+            pinching=False,
+            pinch_ratio=1.0,
+            target_xy=fallback if track_mode == "always" else None,
+            light_dir_xy=None,
+            hand_scale=hand_scale_2d,
+            mode="fallback",
+        )
 
     # Prefer 3D metric world landmarks for tilt/distance-invariant pinch ratio
     if det.world_landmarks is not None and len(det.world_landmarks) >= 21:
@@ -117,7 +146,8 @@ def estimate_target(
             mode="open",
         )
 
-    target_xy, light_dir_xy = _stable_work_point(pts, hand_scale_2d)
+    bases_confident = conf is None or (float(conf[2]) >= JOINT_MIN_CONF and float(conf[6]) >= JOINT_MIN_CONF)
+    target_xy, light_dir_xy = _stable_work_point(pts, hand_scale_2d, use_rays=bases_confident)
     return TargetEstimate(
         valid=True,
         pinching=pinching,

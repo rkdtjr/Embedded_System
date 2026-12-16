@@ -55,13 +55,41 @@ class PostProcessorTest(unittest.TestCase):
     def test_smoothing_damps_jitter(self):
         pp = PostProcessor()
         rng = np.random.default_rng(2)
-        out = []
+        out_px, out_world, out_z = [], [], []
+        base_world = np.random.default_rng(3).uniform(-0.1, 0.1, (21, 3)).astype(np.float32)
         for i in range(60):
             det = hand()
             det.landmarks_px = det.landmarks_px + rng.normal(0, 3, det.landmarks_px.shape).astype(np.float32)
-            out.append(pp([det], i / 30)[0].landmarks_px)
-        error = np.array(out[20:]) - hand().landmarks_px
-        self.assertLess(float(error.std()), .6 * 3)
+            det.world_landmarks = base_world + rng.normal(0, 0.01, base_world.shape).astype(np.float32)
+            det.landmarks_z = det.landmarks_z + rng.normal(0, 3, det.landmarks_z.shape).astype(np.float32)
+            res = pp([det], i / 30)[0]
+            out_px.append(res.landmarks_px)
+            out_world.append(res.world_landmarks)
+            out_z.append(res.landmarks_z)
+        self.assertLess(float((np.array(out_px[20:]) - hand().landmarks_px).std()), .6 * 3)
+        self.assertLess(float((np.array(out_world[20:]) - base_world).std()), .6 * 0.01)
+        self.assertLess(float((np.array(out_z[20:]) - hand().landmarks_z).std()), .6 * 3)
+
+    def test_dropout_resets_bone_reference_and_breaks_deadlock(self):
+        pp = PostProcessor(hold_frames=1, gate_warmup=2)
+        for i in range(2):
+            self.assertEqual(len(pp([broken(hand())], i / 30)), 1)
+        # First clean frame is gated against poisoned ref (bridges via hold), second drops & resets ref.
+        held = pp([hand()], 2 / 30)
+        self.assertTrue(held[0].hold)
+        self.assertEqual(pp([hand()], 3 / 30), [])
+        # Next clean frame re-initializes the bone reference cleanly instead of staying locked out.
+        recovered = pp([hand()], 4 / 30)
+        self.assertEqual(len(recovered), 1)
+        self.assertFalse(recovered[0].hold)
+
+    def test_smooth_disabled_passes_raw_points(self):
+        pp = PostProcessor(smooth=False)
+        d0 = hand()
+        d1 = hand(scale=1.5)
+        pp([d0], 0.0)
+        out = pp([d1], 1 / 30)[0]
+        np.testing.assert_allclose(out.landmarks_px, d1.landmarks_px)
 
 if __name__ == "__main__":
     unittest.main()
