@@ -97,6 +97,8 @@ class HybridTargetTracker:
                 score=raw_det.score,
                 landmarks_px=smooth_kpts,
                 landmarks_conf=raw_det.landmarks_conf,
+                world_landmarks=raw_det.world_landmarks,
+                handedness=raw_det.handedness,
                 source_tag=raw_det.source_tag,
             )
             est = estimate_target(

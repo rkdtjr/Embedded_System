@@ -107,15 +107,16 @@ class LatestWebcam:
 
 
 class PiCamera2Source:
-    """Raspberry Pi CSI camera with automatic Full-FoV sensor mode selection and async capture."""
+    """Raspberry Pi CSI camera with 16:9 Full-FoV sensor mode, macro AF, and async capture."""
 
     def __init__(
         self,
         *,
         width: int = 640,
-        height: int = 480,
+        height: int = 360,
         swap_rb: bool = False,
         full_fov: bool = True,
+        af_mode: str = "macro",
     ) -> None:
         from picamera2 import Picamera2
 
@@ -145,10 +146,24 @@ class PiCamera2Source:
 
         self._picam2.configure(self._picam2.create_preview_configuration(**cfg_kwargs))
         self._picam2.start()
+        if af_mode in ("macro", "continuous"):
+            try:
+                from libcamera import controls
+
+                af_ctrl = {"AfMode": controls.AfModeEnum.Continuous}
+                if af_mode == "macro" and hasattr(controls, "AfRangeEnum"):
+                    af_ctrl["AfRange"] = controls.AfRangeEnum.Macro
+                self._picam2.set_controls(af_ctrl)
+            except Exception:
+                pass
         time.sleep(1.5)
 
-        self._lock = threading.Lock()
+        self._cond = threading.Condition()
         self._latest_rgb: np.ndarray | None = None
+        self._latest_ts: float = 0.0
+        self._seq = 0
+        self._last_read_seq = 0
+        self.last_capture_sec: float | None = None
         self._running = True
         self._thread = threading.Thread(target=self._capture_loop, daemon=True)
         self._thread.start()
@@ -156,21 +171,36 @@ class PiCamera2Source:
     def _capture_loop(self) -> None:
         while self._running:
             raw = self._picam2.capture_array()
+            ts = time.monotonic()
             if raw is None:
                 continue
             # Picamera2 RGB888 buffer is BGR in OpenCV memory order unless swap_rb is set
             rgb = raw if self._swap_rb else cv2.cvtColor(raw, cv2.COLOR_BGR2RGB)
-            with self._lock:
+            with self._cond:
                 self._latest_rgb = rgb
+                self._latest_ts = ts
+                self._seq += 1
+                self._cond.notify_all()
 
     def read(self) -> tuple[bool, np.ndarray | None]:
-        with self._lock:
+        with self._cond:
+            self._cond.wait_for(
+                lambda: self._seq != self._last_read_seq or not self._running,
+                timeout=0.05,
+            )
+            if not self._running or self._seq == self._last_read_seq:
+                return False, None
             frame = self._latest_rgb
+            ts = self._latest_ts
+            self._last_read_seq = self._seq
         if frame is None:
             return False, None
+        self.last_capture_sec = ts
         return True, frame
 
     def close(self) -> None:
         self._running = False
+        with self._cond:
+            self._cond.notify_all()
         self._thread.join(timeout=1.0)
         self._picam2.stop()

@@ -9,7 +9,7 @@ import onnxruntime as ort
 
 from shadowless_ai.backends.base import HandDetection, HandDetectorBackend
 from shadowless_ai.backends.yolo_backend import YOLOHandBackend
-from shadowless_ai.models.simcc_pose import AMODAL_MAX, AMODAL_MIN
+from shadowless_ai.models.amodal_range import AMODAL_MAX, AMODAL_MIN
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)

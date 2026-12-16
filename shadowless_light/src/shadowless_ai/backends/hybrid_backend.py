@@ -25,7 +25,7 @@ def _ensure_tflite_model(model_path: Path) -> Path:
 
 
 class HybridYOLOMediaPipeBackend(HandDetectorBackend):
-    """2-stage pipeline: Stage-1 YOLO hand detector/fallback + Stage-2 MediaPipe hand landmarker."""
+    """2-stage pipeline: YOLO supplies the crop, only MediaPipe supplies hand poses."""
 
     def __init__(
         self,
@@ -38,19 +38,19 @@ class HybridYOLOMediaPipeBackend(HandDetectorBackend):
         device: str = "cpu",
         crop_scale: float = 1.55,
         presence_threshold: float = 0.45,
+        detector_threads: int | None = None,
         num_threads: int = 4,
     ) -> None:
         self._name = name
         self._crop_scale = crop_scale
         self._presence_threshold = presence_threshold
-        self._exit_threshold = max(0.15, presence_threshold - 0.15)
-        self._using_mp = True
         self._yolo = YOLOHandBackend(
             yolo_model_path,
             name=f"{name}_s1",
             imgsz=imgsz,
             conf=conf,
             device=device,
+            threads=detector_threads,
         )
         tflite_path = _ensure_tflite_model(landmark_model_path)
         self._interp = Interpreter(model_path=str(tflite_path), num_threads=num_threads)
@@ -59,6 +59,8 @@ class HybridYOLOMediaPipeBackend(HandDetectorBackend):
         outs = self._interp.get_output_details()
         self._kpts_idx = outs[0]["index"]
         self._presence_idx = outs[1]["index"]
+        self._side_idx = outs[2]["index"]
+        self._metric_idx = outs[3]["index"]
 
     @property
     def name(self) -> str:
@@ -98,7 +100,7 @@ class HybridYOLOMediaPipeBackend(HandDetectorBackend):
 
     def _run_landmarker(
         self, image_rgb: np.ndarray, det: HandDetection
-    ) -> tuple[np.ndarray, float]:
+    ) -> HandDetection | None:
         M, M_inv = self._compute_crop_affine(det)
         crop = cv2.warpAffine(
             image_rgb,
@@ -112,47 +114,39 @@ class HybridYOLOMediaPipeBackend(HandDetectorBackend):
         self._interp.set_tensor(self._inp_idx, inp)
         self._interp.invoke()
 
-        raw_kpts = self._interp.get_tensor(self._kpts_idx).reshape(21, 3)
         presence = float(self._interp.get_tensor(self._presence_idx).reshape(-1)[0])
+        if not self._presence_threshold <= presence <= 1.:
+            return None
 
-        ones = np.ones((21, 1), dtype=np.float32)
-        pts_h = np.hstack([raw_kpts[:, :2], ones])  # (21, 3)
-        pts_img = (pts_h @ M_inv.T).astype(np.float32)  # (21, 2)
-        return pts_img, presence
+        raw = self._interp.get_tensor(self._kpts_idx).reshape(21, 3)
+        metric = self._interp.get_tensor(self._metric_idx).reshape(21, 3)
+        if not (np.isfinite(raw).all() and np.isfinite(metric).all()):
+            return None
+        # The metric output is hand-relative, in the rotated crop axes.
+        # Undo only rotation for vectors. Pixel positions need the full affine.
+        linear = M_inv[:, :2]
+        metric[:, :2] = metric[:, :2] @ (linear / np.linalg.norm(linear[:, 0])).T
+        pts = raw[:, :2] @ linear.T + M_inv[:, 2]
+        side = float(self._interp.get_tensor(self._side_idx).reshape(-1)[0])
+        hand = "right" if side >= .65 else "left" if side <= .35 else None
+        h, w = image_rgb.shape[:2]
+        in_frame = ((pts >= 0) & (pts < (w, h))).all(axis=1)
+        return HandDetection(
+            bbox_xyxy=det.bbox_xyxy,
+            score=presence,
+            landmarks_px=pts,
+            landmarks_conf=np.where(in_frame, presence, .25).astype(np.float32),
+            world_landmarks=metric,
+            handedness=hand,
+            source_tag=f"MP-S2 (p={presence:.2f})",
+        )
 
     def detect(self, image_rgb: np.ndarray) -> list[HandDetection]:
-        stage1_dets = self._yolo.detect(image_rgb)
-        if not stage1_dets:
-            return []
-
-        h, w = image_rgb.shape[:2]
-        refined: list[HandDetection] = []
-        for det in stage1_dets:
-            pts_img, presence = self._run_landmarker(image_rgb, det)
-            thresh = self._exit_threshold if self._using_mp else self._presence_threshold
-            use_mp = presence >= thresh
-            self._using_mp = use_mp
-            if use_mp:
-                in_frame = (
-                    (pts_img[:, 0] >= 0.0)
-                    & (pts_img[:, 0] <= w)
-                    & (pts_img[:, 1] >= 0.0)
-                    & (pts_img[:, 1] <= h)
-                )
-                kconf = np.where(in_frame, presence, 0.25).astype(np.float32)
-                refined.append(
-                    HandDetection(
-                        bbox_xyxy=det.bbox_xyxy,
-                        score=max(det.score, presence),
-                        landmarks_px=pts_img,
-                        landmarks_conf=kconf,
-                        source_tag=f"MP-S2 (p={presence:.2f})",
-                    )
-                )
-            else:
-                # Extreme partial/occluded hand: keep Stage-1 Amodal YOLO keypoints
-                det.source_tag = f"YOLO-S1 (p={presence:.2f})"
-                refined.append(det)
+        refined = []
+        for box in self._yolo.detect(image_rgb):
+            hand = self._run_landmarker(image_rgb, box)
+            if hand is not None:
+                refined.append(hand)
         return refined
 
     def close(self) -> None:

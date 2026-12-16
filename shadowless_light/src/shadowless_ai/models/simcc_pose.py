@@ -3,9 +3,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from shadowless_ai.models.amodal_range import AMODAL_MAX, AMODAL_MIN
+
 NUM_KEYPOINTS = 21
-AMODAL_MIN = -0.5
-AMODAL_MAX = 1.5
 
 
 class AmodalSimCCPose(nn.Module):

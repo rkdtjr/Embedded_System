@@ -13,9 +13,15 @@ class RTMPoseHandBackend:
         *,
         name: str = "rtmpose_hand",
         device: str = "cpu",
+        det_conf: float = 0.3,
+        min_keypoint_score: float = 0.3,
     ) -> None:
         self.name = name
+        # RTMDet-nano hand boxes a blank or blurred frame at full size; such
+        # boxes average 0.08-0.25 keypoint score against 0.35-1.2 for hands.
+        self._min_score = min_keypoint_score
         self._hand = RTMLibHand(mode="lightweight", backend="onnxruntime", device=device)
+        self._hand.det_model.score_thr = det_conf
 
     @property
     def pose_model(self):
@@ -35,12 +41,16 @@ class RTMPoseHandBackend:
                 if idx < len(keypoints)
                 else None
             )
-            score = float(np.mean(scores[idx])) if idx < len(scores) else 1.0
+            conf = np.asarray(scores[idx], dtype=np.float32) if idx < len(scores) else None
+            if kpts is None or conf is None or float(conf.mean()) < self._min_score:
+                continue
             detections.append(
                 HandDetection(
                     bbox_xyxy=np.asarray(bbox[:4], dtype=np.float32),
-                    score=score,
+                    score=float(conf.mean()),
                     landmarks_px=kpts,
+                    landmarks_conf=conf,
+                    source_tag=self.name,
                 )
             )
         return detections
