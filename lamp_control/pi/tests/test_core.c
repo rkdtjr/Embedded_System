@@ -537,6 +537,74 @@ static void test_light_plane(void)
     CHECK(a.changes == 0 && g.changes == 0, "small jitter does not move the base target (%d, %d)", a.changes, g.changes);
 }
 
+/* ---------- 가림 최소 찾기 (light_mode 2) ----------
+ * 새끼손가락을 작업 지점 위를 지나는 막대(카메라에 더 가까움)로 둔다. 받침이 옆으로 가면(P = 받침 - 90)
+ * 가까운 손가락이 작업 지점보다 많이 밀린다(시차). good 쪽으로 가야만 가림이 풀리고, 반대쪽은 계속 가린다.
+ * side_sign을 바꿔 첫 방향을 틀리게 해도 재 보고 돌아서 찾아야 한다. */
+typedef struct { double pref, P, occ0, occ_end; int moves; } SeekRes;
+
+static SeekRes seek_run(double side_sign, double good)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.k_dist = 0;  p.light_mode = 2;  p.side_sign = side_sign;  p.pit_relief_deg = 999;
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    memset(&o, 0, sizeof(o));
+    for (int i = 0; i < LAMP_NJ; i++) o.cmd[i] = p.home[i];
+    Hand hd;
+    VisionFrame f;
+    HandFeat ft;
+    make_hand(&hd, 320, 400, 2.0f);
+    features_compute(&hd, 640, 480, &p, &ft);
+    double ax0 = ft.work_x - 320, ay0 = ft.work_y - 400, palm = ft.palm_px;
+    double fpx = 240.0 / tan(p.fovy_deg / 2 * 3.14159265358979 / 180);
+    SeekRes r;
+    memset(&r, 0, sizeof(r));
+    double occ_sum = 0, last_pref = 0;
+    int occ_n = 0;
+    for (int k = 0; k < 50 * 40; k++) {
+        double cy = (o.cmd[J_HYAW] - 90) + 0.65 * (o.cmd[J_BASE] - 90);
+        double cp = (o.cmd[J_HPIT] - 90) + 1.0 * (o.cmd[J_ARM] - 90);
+        double px = 320 + fpx * tan((0 - cy) * 3.14159265358979 / 180);
+        double py = 240 + fpx * tan((0 - cp) * 3.14159265358979 / 180);
+        if (k % 2 == 0) {
+            make_hand(&hd, (float)(px - ax0), (float)(py - ay0), 2.0f);
+            double P = o.cmd[J_BASE] - 90;
+            double d = good * (P - 3.0);                       /* good 쪽으로 갈수록 +, 반대쪽은 가린 채 */
+            double off = d > 0 ? 4.0 * d : 0.0;
+            double wx = px, wy = py;
+            for (int i = 18; i <= 20; i++) {
+                hd.p[i].x = (float)(wx - off);
+                hd.p[i].y = (float)(wy + (i - 19) * 0.6 * palm);
+                hd.p[i].z = (float)(-0.3 * palm / 640.0);
+            }
+            frame_with(&f, k, k * 20, &hd);
+            lamp_on_frame(&c, &f, k * 20);
+            if (k == 100) r.occ0 = c.feat.occlusion;
+            if (k >= 50 * 36) { occ_sum += c.feat.occlusion;  occ_n++; }
+        }
+        lamp_step(&c, k * 20, 0.02, &o);
+        if (c.yaw_pref != last_pref) { r.moves++;  last_pref = c.yaw_pref; }
+    }
+    r.pref = c.yaw_pref;  r.P = o.cmd[J_BASE] - 90;
+    r.occ_end = occ_n ? occ_sum / occ_n : 1;
+    return r;
+}
+
+static void test_light_seek(void)
+{
+    SeekRes a = seek_run(1, 1), b = seek_run(-1, 1), cc = seek_run(1, -1);
+    printf("  seek: good+ side+1 occ %.2f->%.2f base %+.0f (%d moves) | side-1 occ %.2f->%.2f base %+.0f (%d) | good- occ %.2f->%.2f base %+.0f (%d)\n",
+           a.occ0, a.occ_end, a.P, a.moves, b.occ0, b.occ_end, b.P, b.moves, cc.occ0, cc.occ_end, cc.P, cc.moves);
+    CHECK(a.occ0 > 0.15 && b.occ0 > 0.15 && cc.occ0 > 0.15, "starts occluded (%.2f %.2f %.2f)", a.occ0, b.occ0, cc.occ0);
+    CHECK(a.occ_end < 0.05 && a.P > 10, "finds the unoccluded side (occ %.2f, base %+.0f)", a.occ_end, a.P);
+    CHECK(b.occ_end < 0.05 && b.P > 10, "first guess the other way: turns around and still finds it (occ %.2f, base %+.0f)", b.occ_end, b.P);
+    CHECK(cc.occ_end < 0.05 && cc.P < -10, "unoccluded side on the left: finds it (occ %.2f, base %+.0f)", cc.occ_end, cc.P);
+    CHECK(a.moves < 8 && b.moves < 10 && cc.moves < 10, "settles, no endless hunting (%d %d %d)", a.moves, b.moves, cc.moves);
+}
+
 /* ---------- 방향 부호 보정 ----------
  * 관절 +1도에 손바닥 중심이 (kx, ky) px 밀리고, 팔 +1도에 손이 exp(g)배 되는 가짜 램프 */
 typedef struct { double kx[LAMP_NJ], ky[LAMP_NJ], g; } FakeLamp;
@@ -609,6 +677,7 @@ int main(void)
     test_approach_turn();
     test_side_default();
     test_light_plane();
+    test_light_seek();
     test_calib();
     test_params();
     printf("%d/%d checks passed\n", checks - fails, checks);

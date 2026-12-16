@@ -86,7 +86,9 @@ typedef struct {
     double work_r, finger_w, z_margin, occ_trigger, occ_goal, occ_confirm;
     double still_deg, still_frames, side_deg, behind_deg;
     double side_sign;         /* 옆보기 방향 부호. 시뮬 +1, 실물은 반대(-1): 오른손이면 왼쪽에서 비추도록 */
-    double light_mode;        /* 1: 비추는 위치 = 손바닥->작업 지점 벡터에 수직인 평면 위 (옆보기·가림 판단 대신) */
+    double light_mode;        /* 1: 손 벡터에 수직인 평면 위, 2: 가림이 최소인 곳을 찾아감 (둘 다 옆보기·가림 판단 대신) */
+    double light_step_deg;    /* light_mode 2: 한 번에 옮겨 보는 각 */
+    double light_occ_on, light_occ_off;   /* light_mode 2: 가림이 이보다 크면 찾기 시작, 이보다 작아지면 그만 */
     double light_bias_deg;    /* light_mode: 손 벡터가 책상과 이루는 각의 최솟값 (0: 평평한 손이면 바로 위) */
     double light_max_deg;     /* light_mode: 옆으로 비키는 최대 각 */
     double light_hyst_deg;    /* light_mode: 새 위치가 이만큼 넘게 다를 때만, 손이 멈췄을 때 옮김 */
@@ -187,6 +189,11 @@ typedef struct {
     double  tilt_f;           /* tilt_deg 저역 통과 */
     int     light_set;        /* light_mode: 이번 추적에서 위치를 정했나 */
     int     light_goto;       /* light_mode: 새 위치로 가는 중 (받침 데드밴드 없이 끝까지 감) */
+    /* light_mode 2: 가림 최소 찾기 */
+    int     seek_st, seek_tried, seek_n, occ_wi, occ_wn;
+    double  seek_dir, seek_best_pref, seek_best_j, seek_acc, seek_yaw0, seek_pit0;
+    int64_t seek_t0, seek_cool_ms;
+    float   occ_win[16];      /* 손이 멈춰 있는 동안의 최근 가림 (평균으로 시작 판단) */
 
     HandFeat feat;
     int64_t latency_ms;

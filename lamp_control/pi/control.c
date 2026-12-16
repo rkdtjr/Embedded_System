@@ -118,6 +118,114 @@ static int hand_still(const LampCtrl *c)
     return (yhi - ylo) < c->p.still_deg && (phi - plo) < c->p.still_deg;
 }
 
+/* L3b 가림 최소 찾기 (light_mode 2):
+ *   카메라와 LED가 붙어 있으므로 화면에서 손에 가려진 곳 = 그림자 진 곳. 작업 지점 주변 가림(occlusion)을 줄인다.
+ *   손이 멈춘 채 가림이 light_occ_on을 넘으면, 받침을 light_step_deg씩 옮겨 보며 가림을 잰다.
+ *     줄면 같은 쪽으로 계속, 안 줄면 반대쪽을 한 번 시도, 그래도 안 되면 가장 좋았던 자리로 돌아가 멈춤.
+ *   첫 방향은 작업 지점에서 정한다: 손바닥 -> 작업 지점 쪽(손끝 쪽 옆). 틀려도 재 보고 돌아서므로 좌우 부호에 기대지 않는다.
+ *   가림이 없으면 움직이지 않는다(머묾). 손이 크게 옮기면 찾기를 그만두고 그 자리에 머문다. */
+enum { SK_IDLE = 0, SK_MOVE, SK_SETTLE, SK_MEAS };
+#define SEEK_SETTLE_MS 400
+#define SEEK_MEAS_N    12
+
+static void seek_go(LampCtrl *c, double pref)
+{
+    c->yaw_pref = pref;  c->light_goto = 1;  c->seek_st = SK_MOVE;
+}
+
+/* 지금 방향으로 한 칸. 끝에 닿으면 반대쪽을 한 번, 그것도 안 되면 가장 좋았던 자리에서 끝냄 */
+static int seek_step(LampCtrl *c, int64_t t)
+{
+    const LampParams *p = &c->p;
+    double np = c->yaw_pref + c->seek_dir * p->light_step_deg;
+    if (fabs(np) > p->light_max_deg + 1e-6) {
+        if (c->seek_tried) goto done;
+        c->seek_dir = -c->seek_dir;  c->seek_tried = 1;
+        np = c->seek_best_pref + c->seek_dir * p->light_step_deg;
+        if (fabs(np) > p->light_max_deg + 1e-6) goto done;
+    }
+    seek_go(c, np);
+    return 1;
+done:
+    seek_go(c, c->seek_best_pref);
+    c->seek_st = SK_IDLE;
+    c->seek_cool_ms = t + 3000;
+    c->seek_yaw0 = c->yaw_eff_t;  c->seek_pit0 = c->pit_eff_t;
+    return 0;
+}
+
+static void seek_update(LampCtrl *c, const HandFeat *ft, int still, int64_t t)
+{
+    const LampParams *p = &c->p;
+    if (c->side_hold) { c->seek_st = SK_IDLE; return; }        /* 거리 맞추는 중: 받침이 손 쪽으로 */
+
+    /* 손이 멈춰 있는 동안의 최근 가림 */
+    if (still) {
+        c->occ_win[c->occ_wi] = ft->occlusion;
+        c->occ_wi = (c->occ_wi + 1) % 16;
+        if (c->occ_wn < 16) c->occ_wn++;
+    } else c->occ_wn = 0;
+
+    if (c->seek_st != SK_IDLE && hypot(c->yaw_eff_t - c->seek_yaw0, c->pit_eff_t - c->seek_pit0) > 15.0
+        && fabs(c->j.vel[J_BASE]) < 1.0) {
+        c->seek_st = SK_IDLE;                                     /* 손이 다른 곳으로 옮김: 그 자리에 머묾 */
+        c->seek_cool_ms = t + 1000;
+        return;
+    }
+    switch (c->seek_st) {
+    case SK_IDLE: {
+        if (c->occ_wn < 12 || t < c->seek_cool_ms) break;
+        double m = 0;
+        for (int i = 0; i < c->occ_wn; i++) m += c->occ_win[i];
+        m /= c->occ_wn;
+        if (m <= p->light_occ_on) break;
+        /* 첫 방향: 작업 지점 쪽(손끝 쪽 옆). 카메라를 영상 +x 쪽에 두려면 헤드 요는 -yaw_sign 쪽 */
+        double vx = ft->work_x - ft->center_x, vn = hypot(vx, ft->work_y - ft->center_y);
+        double s = (vn > 1e-3 && fabs(vx) / vn > 0.3) ? sgn(vx) : (c->seek_dir != 0 ? -sgn(c->seek_dir * p->side_sign * p->yaw_sign) : 1.0);
+        c->seek_dir = -p->side_sign * p->yaw_sign * s;
+        c->seek_tried = 0;
+        c->seek_best_pref = c->yaw_pref;  c->seek_best_j = m;
+        c->seek_yaw0 = c->yaw_eff_t;  c->seek_pit0 = c->pit_eff_t;
+        c->occ_wn = 0;
+        seek_step(c, t);
+        break;
+    }
+    case SK_MOVE:
+        if (!c->light_goto && fabs(c->j.vel[J_BASE]) < 1.0) { c->seek_st = SK_SETTLE;  c->seek_t0 = t; }
+        c->seek_yaw0 = c->yaw_eff_t;  c->seek_pit0 = c->pit_eff_t;   /* 받침이 도는 동안의 조준 변화는 손 이동이 아님 */
+        break;
+    case SK_SETTLE:
+        if (t - c->seek_t0 >= SEEK_SETTLE_MS) { c->seek_st = SK_MEAS;  c->seek_acc = 0;  c->seek_n = 0; }
+        break;
+    case SK_MEAS:
+        if (!still) { c->seek_acc = 0;  c->seek_n = 0;  break; }   /* 손이 흔들리면 다시 잼 */
+        c->seek_acc += ft->occlusion;
+        if (++c->seek_n < SEEK_MEAS_N) break;
+        {
+            double j = c->seek_acc / c->seek_n;
+            if (j < c->seek_best_j - 0.03) {                        /* 나아짐: 기억하고 같은 쪽으로 */
+                c->seek_best_pref = c->yaw_pref;  c->seek_best_j = j;
+                if (j <= p->light_occ_off) {
+                    c->seek_st = SK_IDLE;  c->seek_cool_ms = t + 3000;
+                    c->seek_yaw0 = c->yaw_eff_t;  c->seek_pit0 = c->pit_eff_t;
+                } else seek_step(c, t);
+            } else if (!c->seek_tried) {                            /* 안 나아짐: 반대쪽을 한 번 */
+                c->seek_dir = -c->seek_dir;  c->seek_tried = 1;
+                double np = c->seek_best_pref + c->seek_dir * p->light_step_deg;
+                if (fabs(np) > p->light_max_deg + 1e-6) { c->yaw_pref = c->seek_best_pref;  seek_step(c, t); }
+                else seek_go(c, np);
+            } else {                                                /* 양쪽 다 안 나아짐: 가장 좋았던 자리 */
+                seek_go(c, c->seek_best_pref);
+                c->seek_st = SK_IDLE;  c->seek_cool_ms = t + 3000;
+                c->seek_yaw0 = c->yaw_eff_t;  c->seek_pit0 = c->pit_eff_t;
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 /* L3b 비추는 위치 (light_mode):
  *   카메라(=빛)를 손바닥 -> 작업 지점 벡터 v에 수직인 평면 위에 둔다. 거울에 수직으로 비추듯이.
  *   거리는 손바닥 크기로 맞추는 팔(ARM)이 따로 고정하므로, 여기서는 방향만 고른다.
@@ -296,6 +404,7 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
 
     /* L3b 가림: 손이 멈춘 채로 (2D 가림 또는 뒤에서 보기)가 이어지면 손 반대쪽 옆에서 보도록 */
     int still = hand_still(c);
+    if (p->light_mode > 1.5) { seek_update(c, ft, still, f->t_cap_ms); return; }
     if (p->light_mode > 0) { light_update(c, ft, still); return; }
     int occluded = c->occ_f > p->occ_trigger || c->behind_f > p->behind_deg;
     if (occluded && still) c->occ_count++;
@@ -401,6 +510,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
                 c->dist_active = 0;  c->dist_count = 0;  c->occ_count = 0;
                 c->feat_init = 0;  c->hist_n = 0;  c->yaw_pref = 0.0;  c->move_count = 0;
                 c->shrink_lock = 0;  memset(c->palm_ht, 0, sizeof(c->palm_ht));  c->side_dir = 0;  c->light_set = 0;  c->light_goto = 0;
+                c->seek_st = 0;  c->occ_wn = 0;  c->seek_cool_ms = 0;
                 c->app_lock = 0;  c->app_palm0 = 0;  c->side_hold = 0;  c->base_align = 0;
             }
             c->st = ST_TRACK;
