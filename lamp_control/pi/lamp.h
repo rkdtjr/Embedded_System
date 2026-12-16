@@ -85,6 +85,11 @@ typedef struct {
     /* L3b 가림 */
     double work_r, finger_w, z_margin, occ_trigger, occ_goal, occ_confirm;
     double still_deg, still_frames, side_deg, behind_deg;
+    double side_sign;         /* 옆보기 방향 부호. 시뮬 +1, 실물은 반대(-1): 오른손이면 왼쪽에서 비추도록 */
+    double light_mode;        /* 1: 비추는 위치 = 손바닥->작업 지점 벡터에 수직인 평면 위 (옆보기·가림 판단 대신) */
+    double light_bias_deg;    /* light_mode: 손 벡터가 책상과 이루는 각의 최솟값 (0: 평평한 손이면 바로 위) */
+    double light_max_deg;     /* light_mode: 옆으로 비키는 최대 각 */
+    double light_hyst_deg;    /* light_mode: 새 위치가 이만큼 넘게 다를 때만, 손이 멈췄을 때 옮김 */
     double side_default_deg;  /* >0: 평소에도 이 각도만큼 옆에서 비춤 (방향은 손 모양으로 자동). 가림이면 side_deg까지 */
 
     /* L3b 헤드 여유 */
@@ -107,6 +112,8 @@ typedef struct {
     float palm_px, palm_ratio, pinch_ratio, occlusion;
     float work_x, work_y, center_x, center_y;
     int   in_view;
+    float tilt_deg;   /* 손바닥 -> 작업 지점이 카메라에서 멀어지는 각 (도, +: 손끝이 더 멂). has_z일 때만 */
+    int   has_z;      /* 깊이(z)가 있는 추적기인가 (MediaPipe 1, 팀 릴리즈 모델 0) */
 } HandFeat;
 
 void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFeat *out);
@@ -135,7 +142,7 @@ typedef struct {
     HandFeat feat;            /* 이번 주기에 쓴 손 특징 (기록용) */
     double yaw_eff_t, pit_eff_t, yaw_pref;
     int    dist_active, occ_count;
-    double occ_f, palm_f, behind_f;
+    double occ_f, palm_f, behind_f, tilt_f;
     int64_t latency_ms;
 } LampOutput;
 
@@ -176,6 +183,10 @@ typedef struct {
     double  yaw_pref;         /* 원하는 헤드 요 (도). 0이면 바로 위에서, 아니면 옆에서 봄 */
     double  side_dir;         /* 이번 추적에서 정한 옆보기 방향 (+1/-1, 0이면 아직 안 정함) */
     double  side_yaw0, side_pit0;   /* 옆보기를 켰을 때의 조준 목표 (손이 얼마나 옮겼는지 재는 기준) */
+    double  look_x, look_y;   /* 카메라가 보는 방향의 기울기 (영상 좌표, 도) */
+    double  tilt_f;           /* tilt_deg 저역 통과 */
+    int     light_set;        /* light_mode: 이번 추적에서 위치를 정했나 */
+    int     light_goto;       /* light_mode: 새 위치로 가는 중 (받침 데드밴드 없이 끝까지 감) */
 
     HandFeat feat;
     int64_t latency_ms;
@@ -189,5 +200,32 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *out);
 void lamp_go_home(LampCtrl *c);
 
 const char *lamp_state_name(int st);
+
+/* ---------- 방향 부호 보정 (calib.c) ----------
+ * 손을 책상에 가만히 두면 관절을 하나씩 조금 움직였다 돌아오며, 화면 속 손바닥이 밀리는 방향으로
+ * yaw_sign, pitch_sign, base_follow_sign, mid_follow_sign, arm_up_sign, kb, ka를 잰다. */
+typedef struct {
+    int     stage, ji;                 /* 단계, 지금 움직이는 관절 순번 */
+    int64_t t0, hand_ms, seen_since;
+    Joints  j;
+    double  step[LAMP_NJ];             /* 관절마다 움직여 볼 각도 */
+    double  sx, sy, sp; int n;         /* 측정 누적: 손바닥 중심(px), log 손바닥 크기 */
+    double  cx, cy, cp;                /* 마지막 손 */
+    double  ref_x, ref_y, ref_p;       /* 움직이기 전 기준 */
+    double  mov_x, mov_y, mov_p;       /* 움직였을 때 */
+    double  dx[LAMP_NJ], dy[LAMP_NJ], dp[LAMP_NJ], drift[LAMP_NJ];
+    double  fpx;
+    int     done, failed;
+    char    msg[160];
+} Calib;
+
+void calib_init(Calib *k, const LampParams *p, int64_t now_ms);
+void calib_on_frame(Calib *k, const LampParams *p, const VisionFrame *f, int64_t now_ms);
+/* 매 주기. cmd에 관절 명령을 채운다. 끝나면 k->done 또는 k->failed */
+void calib_step(Calib *k, const LampParams *p, int64_t now_ms, double dt, double cmd[LAMP_NJ]);
+/* 결과를 파라미터 파일 형식 줄로 (부호를 못 정한 것은 주석으로) */
+void calib_report(const Calib *k, const LampParams *p, void (*out)(const char *line, void *ctx), void *ctx);
+/* 결과 부호 (0이면 못 정함). 이름: yaw_sign, pitch_sign, base_follow_sign, mid_follow_sign, arm_up_sign, kb, ka */
+double calib_result(const Calib *k, const char *name);
 
 #endif

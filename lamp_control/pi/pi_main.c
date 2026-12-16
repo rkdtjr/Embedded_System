@@ -153,7 +153,7 @@ static void *log_thread(void *arg)
 {
     FILE *fp = (FILE *)arg;
     fprintf(fp, "t_ms,state,base,arm,hpit,hyaw,led,valid,palm,occ,pinch,work_x,work_y,in_view,"
-                "palm_f,occ_f,behind_f,yaw_t,pit_t,yaw_pref,dist_active,latency_ms\n");
+                "palm_f,occ_f,behind_f,yaw_t,pit_t,yaw_pref,dist_active,latency_ms,tilt_f\n");
     while (g_running || g_log_r != g_log_w) {
         pthread_mutex_lock(&g_log_lock);
         while (g_log_r != g_log_w) {
@@ -161,11 +161,11 @@ static void *log_thread(void *arg)
             g_log_r++;
             pthread_mutex_unlock(&g_log_lock);
             const LampOutput *o = &r.o;
-            fprintf(fp, "%lld,%s,%.2f,%.2f,%.2f,%.2f,%d,%d,%.4f,%.3f,%.3f,%.1f,%.1f,%d,%.4f,%.3f,%.1f,%.2f,%.2f,%.1f,%d,%lld\n",
+            fprintf(fp, "%lld,%s,%.2f,%.2f,%.2f,%.2f,%d,%d,%.4f,%.3f,%.3f,%.1f,%.1f,%d,%.4f,%.3f,%.1f,%.2f,%.2f,%.1f,%d,%lld,%.1f\n",
                     (long long)r.t, lamp_state_name(o->state), o->cmd[0], o->cmd[1], o->cmd[2], o->cmd[3],
                     o->led, o->feat.valid, o->feat.palm_ratio, o->feat.occlusion, o->feat.pinch_ratio,
                     o->feat.work_x, o->feat.work_y, o->feat.in_view, o->palm_f, o->occ_f, o->behind_f,
-                    o->yaw_eff_t, o->pit_eff_t, o->yaw_pref, o->dist_active, (long long)o->latency_ms);
+                    o->yaw_eff_t, o->pit_eff_t, o->yaw_pref, o->dist_active, (long long)o->latency_ms, o->tilt_f);
             pthread_mutex_lock(&g_log_lock);
         }
         pthread_mutex_unlock(&g_log_lock);
@@ -271,18 +271,73 @@ static void *control_thread(void *arg)
     return NULL;
 }
 
+/* ---------- 보정 모드 (-C) ---------- */
+static void print_line(const char *line, void *ctx) { (void)ctx; printf("%s\n", line); }
+
+static void *calib_thread(void *arg)
+{
+    const LampParams *p = (const LampParams *)arg;
+    static Calib K;
+    const double dt = 1.0 / CONTROL_HZ;
+    const long period_us = 1000000L / CONTROL_HZ;
+    double cmd[LAMP_NJ];
+    int last_led = -1, last_stage = -1, last_ji = -1;
+    LampOutput o;
+    memset(&o, 0, sizeof(o));
+    VisionFrame f;
+    calib_init(&K, p, now_ms());
+    printf("[calib] 손을 화면 가운데 책상 위에 펴서 가만히 두세요. 관절을 하나씩 6~8도 움직였다 돌아옵니다.\n");
+    fflush(stdout);
+    while (g_running && !K.done && !K.failed) {
+        int64_t t = now_ms();
+        int have = 0;
+        pthread_mutex_lock(&g_lock);
+        if (g_frame_new) { f = g_frame; g_frame_new = 0; have = 1; }
+        pthread_mutex_unlock(&g_lock);
+        if (have) calib_on_frame(&K, p, &f, t);
+        calib_step(&K, p, t, dt, cmd);
+        memcpy(o.cmd, cmd, sizeof(cmd));
+        o.led = (int)p->led_on;
+        send_output(&o, &last_led);
+        if (K.stage != last_stage || K.ji != last_ji) {
+            printf("[calib] 단계 %d, 관절 순번 %d\n", K.stage, K.ji);
+            fflush(stdout);
+            last_stage = K.stage;  last_ji = K.ji;
+        }
+        usleep(period_us);
+    }
+    if (!g_running && !K.done) snprintf(K.msg, sizeof(K.msg), "중단됨");
+    calib_report(&K, p, print_line, NULL);
+    fflush(stdout);
+    /* 홈으로 천천히 복귀 후 LED 끔 */
+    for (int i = 0; i < LAMP_NJ; i++) joints_set_goal(&K.j, p, i, p->home[i]);
+    for (int s = 0; s < 4 * CONTROL_HZ; s++) {
+        joints_step(&K.j, p, dt, now_ms());
+        memcpy(o.cmd, K.j.cmd, sizeof(o.cmd));
+        send_output(&o, &last_led);
+        int done = 1;
+        for (int i = 0; i < LAMP_NJ; i++) if (fabs(K.j.cmd[i] - p->home[i]) > 0.05) done = 0;
+        if (done) break;
+        usleep(period_us);
+    }
+    link_puts("L,0\n");
+    g_running = 0;
+    return NULL;
+}
+
 int main(int argc, char **argv)
 {
     const char *dev = SERIAL_DEV, *param_path = NULL, *log_path = NULL;
-    int opt;
-    while ((opt = getopt(argc, argv, "d:p:l:s:")) != -1) {
+    int opt, calib = 0;
+    while ((opt = getopt(argc, argv, "d:p:l:s:C")) != -1) {
         switch (opt) {
         case 'd': dev = optarg; break;
         case 'p': param_path = optarg; break;
         case 'l': log_path = optarg; break;
         case 's': g_sock_path = optarg; break;
+        case 'C': calib = 1; break;
         default:
-            fprintf(stderr, "사용법: %s [-d 시리얼장치] [-p 파라미터파일] [-l 기록.csv] [-s 소켓경로]\n", argv[0]);
+            fprintf(stderr, "사용법: %s [-d 시리얼장치] [-p 파라미터파일] [-l 기록.csv] [-s 소켓경로] [-C 방향 부호 보정]\n", argv[0]);
             return 1;
         }
     }
@@ -311,6 +366,16 @@ int main(int argc, char **argv)
     pthread_t th_recv, th_ctrl, th_log;
     CtrlArg carg = { &C, logfp != NULL };
     if (pthread_create(&th_recv, NULL, recv_thread, NULL) != 0) { perror("recv"); return 1; }
+    if (calib) {
+        if (pthread_create(&th_ctrl, NULL, calib_thread, &P) != 0) { perror("calib"); g_running = 0; }
+        else pthread_join(th_ctrl, NULL);
+        g_running = 0;
+        pthread_join(th_recv, NULL);
+        if (logfp) fclose(logfp);
+        usleep(100000);
+        link_close();
+        return 0;
+    }
     if (pthread_create(&th_ctrl, NULL, control_thread, &carg) != 0) {
         perror("ctrl"); g_running = 0; pthread_join(th_recv, NULL); return 1;
     }

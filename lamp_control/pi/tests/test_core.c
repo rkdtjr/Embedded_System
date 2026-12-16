@@ -397,10 +397,17 @@ static void test_approach_turn(void)
 
 /* 평소 옆에서 비추기: 손을 가리지 않아도 side_default_deg만큼 옆으로, 방향은 손 모양으로.
  * 손을 좌우로 뒤집은 모양이면 반대쪽, 가림이면 side_deg까지, 크게 옮기면 다시 기본값으로. */
+static double side_default_run_s(int mirror, int occluded_after_s, double *pref_end, double side_sign);
 static double side_default_run(int mirror, int occluded_after_s, double *pref_end)
+{
+    return side_default_run_s(mirror, occluded_after_s, pref_end, 1.0);
+}
+
+static double side_default_run_s(int mirror, int occluded_after_s, double *pref_end, double side_sign)
 {
     LampParams p;
     lamp_params_default(&p);
+    p.side_sign = side_sign;
     p.require_pinch = 0;  p.k_dist = 0;  p.side_deg = 40;  p.side_release_deg = 20;  p.side_default_deg = 20;
     p.occ_trigger = 999;  p.behind_deg = 999;
     LampCtrl c;
@@ -432,6 +439,150 @@ static void test_side_default(void)
     CHECK(fabs(a) == 20 && end_a == a, "default side view %.0f -> %.0f", a, end_a);
     CHECK(b == -a && end_b == b, "mirrored hand -> other side (%.0f vs %.0f)", b, a);
     CHECK(fabs(end_c) == 40 && end_c * a > 0, "occlusion raises it to side_deg on the same side (%.0f)", end_c);
+    double end_f, ff = side_default_run_s(0, 4, &end_f, -1.0);
+    CHECK(ff == -a && end_f == -end_c, "side_sign -1 flips both the default and the occlusion side (%.0f, %.0f)", ff, end_f);
+}
+
+/* ---------- 비추는 위치 (light_mode) ----------
+ * 손을 영상에서 rot도 돌려 놓고, 손 벡터가 책상 쪽으로 th_desk도 숙여졌다고 둔다.
+ * 카메라에서 보이는 손 기울기는 카메라가 움직이면 바뀐다: tilt = th_desk - t.v (t: 카메라 기울기).
+ * 카메라는 관절의 환산 각도만큼 돌아간 것으로 본다 (test_side_sticky와 같은 모델). */
+static void make_hand_rot(Hand *hd, float cx, float wv, float scale, double rot_deg)
+{
+    make_hand(hd, cx, wv, scale);
+    double a = rot_deg * 3.14159265358979 / 180, ca = cos(a), sa = sin(a);
+    for (int i = 0; i < LAMP_NLM; i++) {
+        double x = hd->p[i].x - cx, y = hd->p[i].y - wv;
+        hd->p[i].x = (float)(cx + ca * x - sa * y);
+        hd->p[i].y = (float)(wv + sa * x + ca * y);
+    }
+}
+
+typedef struct { double pref, inplane, tx, ty, th, vx; int changes; } LightRes;
+
+static LightRes light_run(double th_desk, double rot, double side_sign, double hy, int use_z)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.k_dist = 0;  p.light_mode = 1;  p.side_sign = side_sign;  p.pit_relief_deg = 999;
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    memset(&o, 0, sizeof(o));
+    for (int i = 0; i < LAMP_NJ; i++) o.cmd[i] = p.home[i];
+    Hand hd;
+    VisionFrame f;
+    HandFeat ft;
+    make_hand_rot(&hd, 320, 400, 2.0f, rot);
+    features_compute(&hd, 640, 480, &p, &ft);
+    double ax0 = ft.work_x - 320, ay0 = ft.work_y - 400;
+    double vx = ft.work_x - ft.center_x, vy = ft.work_y - ft.center_y, vn = hypot(vx, vy);
+    vx /= vn;  vy /= vn;
+    double fpx = 240.0 / tan(p.fovy_deg / 2 * 3.14159265358979 / 180);
+    LightRes r;
+    memset(&r, 0, sizeof(r));
+    double pref_settled = 0;
+    for (int k = 0; k < 50 * 24; k++) {
+        double t = k * 0.02, hx = 0;
+        if (t >= 16) hx = 2.5 * sin(t * 8);             /* 작업 중 흔들림: 위치를 바꾸면 안 됨 */
+        double cy = (o.cmd[J_HYAW] - 90) + 0.65 * (o.cmd[J_BASE] - 90);
+        double cp = (o.cmd[J_HPIT] - 90) + 1.0 * (o.cmd[J_ARM] - 90);
+        double px = 320 + fpx * tan((hx - cy) * 3.14159265358979 / 180);
+        double py = 240 + fpx * tan((hy - cp) * 3.14159265358979 / 180);
+        if (k % 2 == 0) {
+            make_hand_rot(&hd, (float)(px - ax0), (float)(py - ay0), 2.0f, rot);
+            /* 실제 카메라 기울기 t: 받침이 옮긴 만큼(옆, side_sign 방향)과 헤드 피치(앞뒤) */
+            double tx = -side_sign * c.look_x, ty = -c.look_y;
+            double seen = th_desk - (tx * vx + ty * vy);
+            if (use_z) {
+                double cxm = 0, cym = 0;
+                static const int PP[5] = { 0, 5, 9, 13, 17 };
+                for (int i = 0; i < 5; i++) { cxm += hd.p[PP[i]].x / 5;  cym += hd.p[PP[i]].y / 5; }
+                for (int i = 0; i < LAMP_NLM; i++) {
+                    double along = (hd.p[i].x - cxm) * vx + (hd.p[i].y - cym) * vy;
+                    hd.p[i].z = (float)(tan(seen * 3.14159265358979 / 180) * along / 640.0);
+                }
+            }
+            frame_with(&f, k, k * 20, &hd);
+            lamp_on_frame(&c, &f, k * 20);
+        }
+        lamp_step(&c, k * 20, 0.02, &o);
+        if (k == 50 * 16 - 1) pref_settled = c.yaw_pref;
+        if (t >= 16 && c.yaw_pref != pref_settled) r.changes++;
+    }
+    r.pref = pref_settled;
+    r.tx = -side_sign * c.look_x;  r.ty = -c.look_y;  r.vx = vx;
+    r.th = use_z ? th_desk : 0.0;
+    r.inplane = r.tx * vx + r.ty * vy - r.th;           /* 0이면 카메라가 손 벡터에 수직인 평면 위 */
+    return r;
+}
+
+static void test_light_plane(void)
+{
+    LightRes a = light_run(25, 90, 1, 0, 1);            /* 손가락이 옆(+x)을 가리키고 25도 숙임 */
+    LightRes b = light_run(0, 90, 1, 0, 1);             /* 평평한 손 */
+    LightRes cc = light_run(25, -90, 1, 0, 1);          /* 반대쪽을 가리킴 */
+    LightRes d = light_run(25, 90, -1, 0, 1);           /* side_sign -1 */
+    LightRes e = light_run(25, 90, 1, 0, 0);            /* 깊이 없는 추적기: 평평한 손으로 봄 */
+    LightRes g = light_run(0, 30, 1, 12, 1);            /* 카메라가 앞뒤로 기울어 있고 손이 비스듬: 옆으로 옮겨 평면에 */
+    printf("  light: tilt25 pref %.0f off %.1f | flat %.0f | other way %.0f | side_sign-1 %.0f | no z %.0f | "
+           "slanted pref %.0f off %.1f | changes while jittering %d\n",
+           a.pref, a.inplane, b.pref, cc.pref, d.pref, e.pref, g.pref, g.inplane, a.changes + g.changes);
+    CHECK(fabs(a.inplane) < 3 && fabs(a.pref) > 15, "tilted hand: camera on the perpendicular plane (off %.1f, pref %.0f)", a.inplane, a.pref);
+    CHECK(fabs(b.pref) < 4, "flat hand: camera right above (pref %.1f)", b.pref);
+    CHECK(cc.pref * a.pref < 0, "hand pointing the other way -> other side (%.0f vs %.0f)", cc.pref, a.pref);
+    CHECK(fabs(d.pref + a.pref) < 4, "side_sign -1 mirrors the side (%.0f vs %.0f)", d.pref, a.pref);
+    CHECK(fabs(e.pref) < 4, "no depth: treated as flat (pref %.1f)", e.pref);
+    CHECK(fabs(g.inplane) < 3 && fabs(g.pref) > 2, "slanted hand, forward-tilted camera: base moves it onto the plane (off %.1f)", g.inplane);
+    CHECK(a.changes == 0 && g.changes == 0, "small jitter does not move the base target (%d, %d)", a.changes, g.changes);
+}
+
+/* ---------- 방향 부호 보정 ----------
+ * 관절 +1도에 손바닥 중심이 (kx, ky) px 밀리고, 팔 +1도에 손이 exp(g)배 되는 가짜 램프 */
+typedef struct { double kx[LAMP_NJ], ky[LAMP_NJ], g; } FakeLamp;
+
+static Calib calib_run(const FakeLamp *m, int show_hand)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    static Calib K;
+    calib_init(&K, &p, 0);
+    double cmd[LAMP_NJ];
+    for (int i = 0; i < LAMP_NJ; i++) cmd[i] = p.home[i];
+    Hand hd;
+    VisionFrame f;
+    for (int k = 0; k < 50 * 60 && !K.done && !K.failed; k++) {
+        if (k % 2 == 0 && show_hand) {
+            double x = 320, y = 400, sc = 2.0 * exp(m->g * (cmd[J_ARM] - p.home[J_ARM]));
+            for (int i = 0; i < LAMP_NJ; i++) { x += m->kx[i] * (cmd[i] - p.home[i]);  y += m->ky[i] * (cmd[i] - p.home[i]); }
+            x += 1.5 * sin(k * 0.7);                     /* 손 떨림 */
+            make_hand(&hd, (float)x, (float)y, (float)sc);
+            frame_with(&f, k, k * 20, &hd);
+            calib_on_frame(&K, &p, &f, k * 20);
+        }
+        calib_step(&K, &p, k * 20, 0.02, cmd);
+    }
+    return K;
+}
+
+static void test_calib(void)
+{
+    FakeLamp A = { { -4, 6, 0, -8 }, { 0, 6, -8, 0 }, 0.01 };     /* 받침, 팔, 헤드 기울기, 헤드 회전 */
+    FakeLamp B = { { 4, 6, 0, 8 }, { 0, -6, -8, 0 }, -0.01 };
+    Calib a = calib_run(&A, 1), b = calib_run(&B, 1), n = calib_run(&A, 0);
+    printf("  calib A: yaw %+.0f pitch %+.0f base %+.0f mid %+.0f arm_up %+.0f kb %.2f ka %.2f | B: yaw %+.0f base %+.0f mid %+.0f arm_up %+.0f | no hand: %s\n",
+           calib_result(&a, "yaw_sign"), calib_result(&a, "pitch_sign"), calib_result(&a, "base_follow_sign"),
+           calib_result(&a, "mid_follow_sign"), calib_result(&a, "arm_up_sign"), calib_result(&a, "kb"), calib_result(&a, "ka"),
+           calib_result(&b, "yaw_sign"), calib_result(&b, "base_follow_sign"), calib_result(&b, "mid_follow_sign"),
+           calib_result(&b, "arm_up_sign"), n.msg);
+    CHECK(a.done && calib_result(&a, "yaw_sign") == 1 && calib_result(&a, "pitch_sign") == 1, "calib A head signs");
+    CHECK(calib_result(&a, "base_follow_sign") == 1 && calib_result(&a, "mid_follow_sign") == -1, "calib A body signs");
+    CHECK(calib_result(&a, "arm_up_sign") == -1, "calib A: hand grows when the arm angle grows -> arm_up_sign -1");
+    CHECK(fabs(calib_result(&a, "kb") - 0.5) < 0.15 && fabs(calib_result(&a, "ka") - 0.75) < 0.25, "calib A ratios kb %.2f ka %.2f",
+          calib_result(&a, "kb"), calib_result(&a, "ka"));
+    CHECK(b.done && calib_result(&b, "yaw_sign") == -1 && calib_result(&b, "base_follow_sign") == 1
+          && calib_result(&b, "mid_follow_sign") == 1 && calib_result(&b, "arm_up_sign") == 1, "calib B signs");
+    CHECK(n.failed && !n.done, "no hand -> calibration fails (%s)", n.msg);
 }
 
 static void test_params(void)
@@ -457,6 +608,8 @@ int main(void)
     test_approach_relief();
     test_approach_turn();
     test_side_default();
+    test_light_plane();
+    test_calib();
     test_params();
     printf("%d/%d checks passed\n", checks - fails, checks);
     return fails ? 1 : 0;

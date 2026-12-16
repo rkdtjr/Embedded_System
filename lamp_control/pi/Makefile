@@ -5,7 +5,7 @@
 #   make test     단위 시험
 CC      ?= gcc
 CFLAGS  ?= -std=c99 -O2 -Wall -Wextra
-CORE    = control.c joint.c features.c params.c vision_msg.c
+CORE    = control.c joint.c features.c params.c vision_msg.c calib.c
 HDR     = lamp.h
 
 all: test sim

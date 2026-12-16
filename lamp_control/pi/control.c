@@ -118,6 +118,39 @@ static int hand_still(const LampCtrl *c)
     return (yhi - ylo) < c->p.still_deg && (phi - plo) < c->p.still_deg;
 }
 
+/* L3b 비추는 위치 (light_mode):
+ *   카메라(=빛)를 손바닥 -> 작업 지점 벡터 v에 수직인 평면 위에 둔다. 거울에 수직으로 비추듯이.
+ *   거리는 손바닥 크기로 맞추는 팔(ARM)이 따로 고정하므로, 여기서는 방향만 고른다.
+ *
+ *   카메라 방향을 작업 지점에서 본 기울기 t (영상 좌표, 도)로 나타내면, 수직 평면 위의 위치들은
+ *     t . v = th      (th: 손 벡터가 책상 쪽으로 숙여진 각. 손끝이 낮으면 +, 평평하면 0)
+ *   인 직선이다 (v 방향 성분은 th로 고정, v에 직각인 성분은 자유).
+ *   램프는 받침으로 좌우(tx)만 바꿀 수 있고 앞뒤(ty)는 지금 자리 그대로이므로, 이 직선과 ty가 만나는 tx를 고른다.
+ *   = 수직 평면 위의 위치 중 지금 자리에서 가장 적게 움직이는 것. 범위 밖이면 가장 가까운 끝.
+ *
+ *   th는 카메라에서 잰 손 기울기(tilt)와 지금 카메라 기울기로 구한다: th = tilt + t . v
+ *   (카메라가 이미 수직이면 tilt = 0). 깊이 없는 추적기는 평평한 손(th = 0)으로 본다.
+ *   손이 멈췄을 때만, 새 위치가 light_hyst_deg 넘게 다를 때만 옮긴다 (작은 움직임은 헤드만 따라감). */
+static void light_update(LampCtrl *c, const HandFeat *ft, int still)
+{
+    const LampParams *p = &c->p;
+    if (c->side_hold || !still) return;                     /* 거리 맞추는 중(받침이 손 쪽으로) / 손이 움직이는 중 */
+    double vx = ft->work_x - ft->center_x, vy = ft->work_y - ft->center_y, vn = hypot(vx, vy);
+    if (vn < 0.2 * ft->palm_px) return;                     /* 손 방향이 불분명 */
+    vx /= vn;  vy /= vn;
+    double tx = -p->side_sign * c->look_x, ty = -c->look_y; /* 카메라가 작업 지점에서 어느 쪽에 있나 (보는 방향의 반대) */
+    double th = ft->has_z ? c->tilt_f + tx * vx + ty * vy : 0.0;
+    th = clampd(th, p->light_bias_deg, p->light_max_deg);
+    double gx = fabs(vx) < 0.15 ? tx : (th - ty * vy) / vx; /* 손이 앞뒤를 가리키면 좌우로 옮겨도 수직에 가까워지지 않음 */
+    gx = clampd(gx, -p->light_max_deg, p->light_max_deg);
+    double goal = -p->side_sign * p->yaw_sign * gx;          /* 카메라를 영상 +x 쪽에 두려면 헤드 요는 -yaw_sign 쪽 */
+    if (!c->light_set || fabs(goal - c->yaw_pref) > p->light_hyst_deg) {
+        c->yaw_pref = goal;
+        c->light_set = 1;
+        c->light_goto = 1;
+    }
+}
+
 /* 새 프레임: 조준 목표와 몸통 판단 값 갱신 */
 
 /* 평소에도 약간 옆에서 비추기 (side_default_deg > 0).
@@ -131,7 +164,7 @@ static void side_default(LampCtrl *c, const HandFeat *ft)
     if (c->side_dir == 0) {
         double d = ft->work_x - ft->center_x;
         if (fabs(d) < 0.1 * ft->palm_px) return;             /* 아직 방향이 애매함 */
-        c->side_dir = sgn(d);
+        c->side_dir = p->side_sign * sgn(d);
     }
     c->yaw_pref = -c->side_dir * p->yaw_sign * p->side_default_deg;
 }
@@ -182,6 +215,7 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
         c->palm_f += p->ema * (ft->palm_ratio - c->palm_f);
         c->occ_f  += p->ema * (ft->occlusion  - c->occ_f);
     }
+    c->tilt_f = (c->feat_init && ft->has_z) ? c->tilt_f + p->ema * (ft->tilt_deg - c->tilt_f) : ft->tilt_deg;
 
     /* 갑자기 작아진 손: 가까이서 손 일부(손가락 등)를 작은 손으로 잘못 잡으면 손바닥이 0.3초 안에 절반 아래로 준다.
      * 실제로 멀어지는 손은 이렇게 빨리 줄지 않는다. 이때 "멀다"고 보고 팔을 내리면 손에 더 붙어 더 잘못 잡으므로,
@@ -253,6 +287,7 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
         double ly = p->pitch_sign * ((q[J_HPIT] - p->home[J_HPIT])
                                      + p->mid_follow_sign * p->ka * (q[J_ARM] - p->home[J_ARM]));
         double hx = ft->center_x - ft->work_x, hy = ft->center_y - ft->work_y, hn = hypot(hx, hy);
+        c->look_x = lx;  c->look_y = ly;
         double behind = hn > 1e-3 ? -(lx * hx + ly * hy) / hn : 0.0;
         if (behind < 0) behind = 0;
         c->behind_f = c->feat_init > 1 ? c->behind_f + p->ema * (behind - c->behind_f) : behind;
@@ -261,11 +296,12 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
 
     /* L3b 가림: 손이 멈춘 채로 (2D 가림 또는 뒤에서 보기)가 이어지면 손 반대쪽 옆에서 보도록 */
     int still = hand_still(c);
+    if (p->light_mode > 0) { light_update(c, ft, still); return; }
     int occluded = c->occ_f > p->occ_trigger || c->behind_f > p->behind_deg;
     if (occluded && still) c->occ_count++;
     else if (!still || (c->occ_f < p->occ_goal && c->behind_f < p->behind_deg * 0.6)) c->occ_count = 0;
     if (c->occ_count >= p->occ_confirm && fabs(c->yaw_pref) < p->side_deg - 1e-6 && !c->side_hold) {
-        double s = sgn(ft->work_x - ft->center_x);            /* 손이 왼쪽이면 +1: 카메라를 오른쪽으로 */
+        double s = p->side_sign * sgn(ft->work_x - ft->center_x);   /* 손이 왼쪽이면 +1: 카메라를 오른쪽으로 (side_sign 1) */
         if (s == 0) s = 1;
         if (p->side_release_deg > 0) {                         /* 방향은 이번 추적 동안 한 번만 정한다 */
             if (c->side_dir == 0) c->side_dir = s;
@@ -306,7 +342,8 @@ static void track_tick(LampCtrl *c, double dt)
     double yh = head_yaw_goal(c) - p->home[J_HYAW];
     double e = yh - c->yaw_pref;
     double rate_b = 0;
-    double db = c->base_align ? 0.0 : p->yaw_db_deg;
+    if (c->light_goto && fabs(e) < 1.0) c->light_goto = 0;          /* 새 위치에 도착: 이제부터는 머묾 (데드밴드) */
+    double db = (c->base_align || c->light_goto) ? 0.0 : p->yaw_db_deg;
     if (fabs(e) > db)
         rate_b = p->base_follow_sign * p->k_off * (e - sgn(e) * db) / p->kb;
     rate_b = clampd(rate_b, -p->body_vmax, p->body_vmax);
@@ -363,7 +400,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
                 for (int i = 0; i < LAMP_NJ; i++) c->j.goal[i] = c->j.cmd[i];
                 c->dist_active = 0;  c->dist_count = 0;  c->occ_count = 0;
                 c->feat_init = 0;  c->hist_n = 0;  c->yaw_pref = 0.0;  c->move_count = 0;
-                c->shrink_lock = 0;  memset(c->palm_ht, 0, sizeof(c->palm_ht));  c->side_dir = 0;
+                c->shrink_lock = 0;  memset(c->palm_ht, 0, sizeof(c->palm_ht));  c->side_dir = 0;  c->light_set = 0;  c->light_goto = 0;
                 c->app_lock = 0;  c->app_palm0 = 0;  c->side_hold = 0;  c->base_align = 0;
             }
             c->st = ST_TRACK;
@@ -413,7 +450,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
         o->feat = c->feat;
         o->yaw_eff_t = c->yaw_eff_t;  o->pit_eff_t = c->pit_eff_t;  o->yaw_pref = c->yaw_pref;
         o->dist_active = c->dist_active;  o->occ_count = c->occ_count;
-        o->occ_f = c->occ_f;  o->palm_f = c->palm_f;  o->behind_f = c->behind_f;
+        o->occ_f = c->occ_f;  o->palm_f = c->palm_f;  o->behind_f = c->behind_f;  o->tilt_f = c->tilt_f;
         o->latency_ms = c->latency_ms;
     }
 }

@@ -110,6 +110,15 @@ void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFea
     pz = pz / 5 * (float)w;
     int palm_occ = pz < zw - zmar;
 
+    /* 손 벡터 기울기: 손바닥 중심 -> 엄지·검지 끝 중점이 카메라에서 멀어지는 각. 손끝이 더 멀면 +.
+     * 카메라가 이 벡터에 수직으로 보면 0이 된다. z가 모두 0이면(깊이 없는 추적기) 쓰지 않는다. */
+    for (int i = 0; i < LAMP_NLM && !o->has_z; i++)
+        if (fabsf(q[i].z) > 1e-6f) o->has_z = 1;
+    {
+        float d = hypotf(mx - o->center_x, my - o->center_y);
+        o->tilt_deg = (o->has_z && d > 1.0f) ? atan2f(zw - pz, d) * 57.29578f : 0.0f;
+    }
+
     float R = (float)p->work_r * palm;
     int total = 0, hit = 0;
     for (int ring = 0; ring <= 3; ring++) {
