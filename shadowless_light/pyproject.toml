@@ -1,0 +1,36 @@
+[project]
+name = "shadowless-ai"
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy",
+    "opencv-python-headless",
+    "mediapipe",
+    "scipy",
+    "matplotlib",
+    "tqdm",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = ["E501"]
+
+[tool.pyright]
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+extraPaths = ["src", "."]
+include = ["src", "training", "benchmarks", "tests"]
+typeCheckingMode = "standard"
+reportMissingModuleSource = false
