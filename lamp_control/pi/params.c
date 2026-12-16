@@ -48,7 +48,7 @@ void lamp_params_default(LampParams *p)
     p->p_lo = 0.40;  p->p_hi = 0.60;  p->p_mid = 0.50;  p->p_tol = 0.06;
     p->k_dist = 40.0;  p->dist_confirm = 8;  p->in_view_min = 0;
     p->k_dist_in = 0.0;  p->approach_max_deg = 0.0;
-    p->approach_check_deg = 0.0;  p->approach_min_gain = 1.10;  p->approach_retry_ms = 15000.0;
+    p->approach_check_deg = 0.0;  p->approach_min_gain = 1.10;  p->approach_retry_ms = 15000.0;  p->approach_turn = 0.0;
     p->size_inframe_only = 0.0;   /* 시뮬 결과: 화면 밖 추정 좌표까지 쓰는 편이 나았음 */
 
     p->work_r = 0.25;  p->finger_w = 0.20;  p->z_margin = 0.08;
@@ -73,7 +73,7 @@ static const PEntry TABLE[] = {
     E(target_mode), E(work_ahead), E(aim_gain), E(aim_deadband_deg), E(aim_blend), E(servo_lag_ms), E(shrink_ratio), E(shrink_win_ms), E(shrink_lock_ms), E(side_release_deg),
     E(search_arm), E(search_ms),
     E(p_lo), E(p_hi), E(p_mid), E(p_tol), E(k_dist), E(dist_confirm), E(in_view_min),
-    E(k_dist_in), E(approach_max_deg), E(approach_check_deg), E(approach_min_gain), E(approach_retry_ms),
+    E(k_dist_in), E(approach_max_deg), E(approach_check_deg), E(approach_min_gain), E(approach_retry_ms), E(approach_turn),
     E(size_inframe_only),
     E(work_r), E(finger_w), E(z_margin), E(occ_trigger), E(occ_goal), E(occ_confirm),
     E(still_deg), E(still_frames), E(side_deg), E(behind_deg),

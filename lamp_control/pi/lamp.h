@@ -79,6 +79,7 @@ typedef struct {
     double approach_check_deg; /* 이만큼 숙일 때마다 손바닥이 approach_min_gain배 넘게 커졌는지 확인 */
     double approach_min_gain;  /* 못 미치면 숙여도 소용없다고 보고 다가가기를 멈춤 */
     double approach_retry_ms;  /* 멈춘 뒤 손이 옮기거나(옆으로, 크기 20%) 이 시간이 지나면 다시 시도 */
+    double approach_turn;      /* 1: 숙여도 안 커지면 멈추기 전에 받침을 손 쪽으로 돌리면서 계속 숙여 봄 (옆보기 양보 -> 정렬) */
     double size_inframe_only;  /* 1이면 손 크기를 화면 안 뼈로만 잰다 */
 
     /* L3b 가림 */
@@ -154,6 +155,8 @@ typedef struct {
     int     app_lock;             /* 숙여도 손이 안 커져서 다가가기를 멈춤 */
     int64_t app_lock_ms;
     double  app_yaw0, app_pit0;   /* 멈췄을 때의 조준 목표 (손이 옮겼는지 보기) */
+    int     side_hold;            /* 거리 맞추는 동안 옆보기 양보 (받침이 손 쪽으로) */
+    int     base_align;           /* 거리 맞추는 동안 받침을 손 정면에 정확히 맞춤 (데드밴드 0) */
 
     int     pinch;            /* 핀치 히스테리시스 상태 */
     float   prev_cx, prev_cy; int has_prev;

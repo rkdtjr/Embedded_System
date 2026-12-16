@@ -340,6 +340,61 @@ static void test_side_sticky(void)
     CHECK(pref_again == pref_still, "same side chosen again (%.0f vs %.0f)", pref_again, pref_still);
 }
 
+/* 옆보기(받침이 손에서 40도 비켜 있음) 중 손이 작음: 숙이기만으로는 손에 안 다가감.
+ * approach_turn이면 받침을 손 쪽으로 돌리면서 계속 숙여서 목표 크기에 닿아야 한다. */
+static void turn_run(int turn, double *palm_end, double *base_mis)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.occ_trigger = 999;  p.behind_deg = 999;  p.pit_relief_deg = 999;
+    p.side_release_deg = 999;
+    p.approach_check_deg = 10;  p.approach_min_gain = 1.05;  p.approach_retry_ms = 60000;  p.approach_turn = turn;
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    memset(&o, 0, sizeof(o));
+    for (int i = 0; i < LAMP_NJ; i++) o.cmd[i] = p.home[i];
+    Hand hd;
+    VisionFrame f;
+    HandFeat ft;
+    make_hand(&hd, 320, 400, 2.0f);
+    features_compute(&hd, 640, 480, &p, &ft);
+    double ax0 = ft.work_x + p.aim_blend * (ft.center_x - ft.work_x) - 320;
+    double ay0 = ft.work_y + p.aim_blend * (ft.center_y - ft.work_y) - 400;
+    double fpx = 240.0 / tan(p.fovy_deg / 2 * 3.14159265358979 / 180);
+    for (int k = 0; k < 50 * 25; k++) {
+        if (k == 50) c.yaw_pref = 40;                     /* 옆보기 중이라고 둔다 */
+        double mis = 0.65 * (o.cmd[J_BASE] - 90);         /* 받침이 손에서 비켜 있는 정도 (환산 도) */
+        double fwd = -(o.cmd[J_ARM] - 90);                /* 숙인 각도 (arm_up_sign +1) */
+        double al = (cos(mis * 3.14159265358979 / 180) - 0.8) / 0.2;
+        if (al < 0) al = 0;
+        double sc = 1.6 * pow(1.15, al * fwd / 10.0);      /* 정면이면 10도당 1.15배, 40도 비켜 있으면 안 커짐 */
+        double cy = (o.cmd[J_HYAW] - 90) + 0.65 * (o.cmd[J_BASE] - 90);
+        double cp = (o.cmd[J_HPIT] - 90) + 1.0 * (o.cmd[J_ARM] - 90);
+        double px = 320 + fpx * tan((0 - cy) * 3.14159265358979 / 180);
+        double py = 240 + fpx * tan((0 - cp) * 3.14159265358979 / 180);
+        if (k % 2 == 0) {
+            make_hand(&hd, (float)(px - ax0 * sc / 2.0), (float)(py - ay0 * sc / 2.0), (float)sc);
+            frame_with(&f, k, k * 20, &hd);
+            lamp_on_frame(&c, &f, k * 20);
+        }
+        lamp_step(&c, k * 20, 0.02, &o);
+        *base_mis = mis;
+    }
+    *palm_end = c.palm_f;
+}
+
+static void test_approach_turn(void)
+{
+    double pal0, mis0, pal1, mis1;
+    turn_run(0, &pal0, &mis0);
+    turn_run(1, &pal1, &mis1);
+    printf("  approach_turn: off palm %.2f base off %.0f | on palm %.2f base off %.0f\n", pal0, mis0, pal1, mis1);
+    CHECK(pal0 < 0.36, "without turn the hand stays small (%.2f)", pal0);
+    CHECK(fabs(mis1) < 12, "with turn the base faces the hand (%.1f)", mis1);
+    CHECK(pal1 > 0.40, "with turn the lamp reaches the target size (%.2f)", pal1);
+}
+
 static void test_params(void)
 {
     LampParams p;
@@ -361,6 +416,7 @@ int main(void)
     test_shrink_lock();
     test_side_sticky();
     test_approach_relief();
+    test_approach_turn();
     test_params();
     printf("%d/%d checks passed\n", checks - fails, checks);
     return fails ? 1 : 0;

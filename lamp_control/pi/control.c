@@ -191,6 +191,7 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
     /* 다가가기 효과 확인: approach_check_deg 숙일 때마다 손바닥이 approach_min_gain배 커졌는지 본다.
      * 못 미치면(손이 팔이 닿지 않는 쪽에 있거나 멀어지는 중이거나 잘못 잡힘) 다가가기를 멈추고,
      * 손이 옆으로 옮기거나 손 크기가 20% 넘게 바뀌거나 approach_retry_ms가 지나면 지금 자리를 새 기준으로 다시 시도한다. */
+    if (!c->dist_active) { c->side_hold = 0;  c->base_align = 0; }   /* 거리가 맞으면 옆보기와 받침 여유를 되돌림 */
     if (p->approach_check_deg > 0) {
         int approaching = c->dist_active && c->palm_f < p->p_mid && !c->shrink_lock;
         if (c->app_lock) {
@@ -207,7 +208,15 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
         } else {
             double fwd = -p->arm_up_sign * (c->j.goal[J_ARM] - c->app_arm0);   /* 숙인 각도 */
             if (fwd >= p->approach_check_deg) {
-                if (c->palm_f < p->approach_min_gain * c->app_palm0) {
+                double yh = c->yaw_eff_t - p->base_follow_sign * p->kb * (c->j.cmd[J_BASE] - p->home[J_BASE]);
+                if (c->palm_f < p->approach_min_gain * c->app_palm0 && p->approach_turn > 0
+                    && (c->yaw_pref != 0.0 || (!c->base_align && fabs(yh) > 3.0))) {
+                    /* 팔이 손 쪽을 향하지 않아 헛숙임: 받침을 손 쪽으로 돌리면서 계속 숙여 본다.
+                     * 옆보기 중이면 옆보기를 양보하고, 아니면 받침을 손 정면에 정확히 맞춘다. */
+                    if (c->yaw_pref != 0.0) { c->yaw_pref = 0.0;  c->side_hold = 1; }
+                    else c->base_align = 1;
+                    c->app_arm0 = c->j.goal[J_ARM];  c->app_palm0 = c->palm_f;
+                } else if (c->palm_f < p->approach_min_gain * c->app_palm0) {
                     c->app_lock = 1;  c->app_lock_ms = f->t_cap_ms;  c->app_palm0 = c->palm_f;
                     c->app_yaw0 = c->yaw_eff_t;  c->app_pit0 = c->pit_eff_t;
                 } else {
@@ -238,7 +247,7 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
     int occluded = c->occ_f > p->occ_trigger || c->behind_f > p->behind_deg;
     if (occluded && still) c->occ_count++;
     else if (!still || (c->occ_f < p->occ_goal && c->behind_f < p->behind_deg * 0.6)) c->occ_count = 0;
-    if (c->occ_count >= p->occ_confirm && c->yaw_pref == 0.0) {
+    if (c->occ_count >= p->occ_confirm && c->yaw_pref == 0.0 && !c->side_hold) {
         double s = sgn(ft->work_x - ft->center_x);            /* 손이 왼쪽이면 +1: 카메라를 오른쪽으로 */
         if (s == 0) s = 1;
         if (p->side_release_deg > 0) {                         /* 방향은 이번 추적 동안 한 번만 정한다 */
@@ -278,8 +287,9 @@ static void track_tick(LampCtrl *c, double dt)
     double yh = head_yaw_goal(c) - p->home[J_HYAW];
     double e = yh - c->yaw_pref;
     double rate_b = 0;
-    if (fabs(e) > p->yaw_db_deg)
-        rate_b = p->base_follow_sign * p->k_off * (e - sgn(e) * p->yaw_db_deg) / p->kb;
+    double db = c->base_align ? 0.0 : p->yaw_db_deg;
+    if (fabs(e) > db)
+        rate_b = p->base_follow_sign * p->k_off * (e - sgn(e) * db) / p->kb;
     rate_b = clampd(rate_b, -p->body_vmax, p->body_vmax);
 
     /* ARM: 헤드 피치 여유가 우선, 아니면 거리 */
@@ -335,7 +345,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
                 c->dist_active = 0;  c->dist_count = 0;  c->occ_count = 0;
                 c->feat_init = 0;  c->hist_n = 0;  c->yaw_pref = 0.0;  c->move_count = 0;
                 c->shrink_lock = 0;  memset(c->palm_ht, 0, sizeof(c->palm_ht));  c->side_dir = 0;
-                c->app_lock = 0;  c->app_palm0 = 0;
+                c->app_lock = 0;  c->app_palm0 = 0;  c->side_hold = 0;  c->base_align = 0;
             }
             c->st = ST_TRACK;
             c->feat = ft;
