@@ -11,12 +11,10 @@ import numpy as np
 
 from shadowless_ai.postproc import PostProcessor
 from shadowless_ai.run import HAND_CONNECTIONS, build_backend, parse_args
-from shadowless_ai.tracker import HybridTargetTracker
 
 SIZE = (640, 360)
 ROOT = Path('runs/simcc_pose')
 DETECTOR = ROOT / 'cropfix_1215/best_256_ncnn_model'
-POSE = {'A0': ROOT / 'fpn_1216/crop/best.onnx', 'A2': ROOT / 'roi_1216/A2/best.onnx'}
 GRIPS = Path(__file__).with_name('hint_grips.txt')
 
 
@@ -29,7 +27,7 @@ def model(name):
         if name == 'Hybrid':
             opts += ['--pose', 'data/models/hand_landmarks_detector.tflite']
         else:
-            opts += ['--pose', str(POSE.get(name, name)), '--align', '--smooth-rotation']
+            opts += ['--pose', str(name), '--align', '--smooth-rotation']
     return build_backend(parse_args(opts))
 
 
@@ -116,16 +114,14 @@ def cases(z):
 
 
 def track(name, backend, frames):
-    tracker = HybridTargetTracker()
     rotated = name not in ('MP', 'Hybrid')
-    post = PostProcessor() if not rotated or backend.has_joint_depth else None
-    tracker.smooth_kpts_enabled = post is None
+    post = PostProcessor()
     if rotated:
         if backend.rotation_filter:
             backend.toggle_rotation()
         backend.toggle_rotation()
     clock = None
-    out = None
+    detections = []
     with ExitStack() as stack:
         # Replay the same video clock for ROI rotation, independent of host CPU load.
         if rotated:
@@ -134,14 +130,9 @@ def track(name, backend, frames):
             t = i/15.
             if clock is not None:
                 clock.monotonic.return_value = t
-            detections = backend.detect(frame)
-            if post:
-                detections = post(detections, t)
-            out = tracker.update(detections, t)
-    if out is None:
-        return None, None
-    d = out.detection
-    if not out.valid or d is None or d.hold or d.landmarks_px is None:
+            detections = post(backend.detect(frame), t)
+    d = detections[0] if detections else None
+    if d is None or d.hold or d.landmarks_px is None:
         return None, None
     visible = np.ones(21, bool) if d.landmarks_conf is None else d.landmarks_conf >= .5
     return d.landmarks_px, visible
@@ -165,7 +156,7 @@ def tile(im, xy, mask, title):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--models', nargs='+', default=['MP','Hybrid','A0','A2'])
+    p.add_argument('--models', nargs='+', default=['MP', 'Hybrid'])
     p.add_argument('--out', type=Path, default=Path('results/grip_partial'))
     args = p.parse_args()
     cv2.setNumThreads(1)

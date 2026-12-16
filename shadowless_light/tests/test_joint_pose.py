@@ -87,7 +87,6 @@ class TestJointPose(unittest.TestCase):
             path = Path(folder) / "test.onnx"
             export(model, path)
             net = TwoStageAmodalBackend(Path("unused"), path, align=True, pose_threads=1)
-            self.assertTrue(net.has_joint_depth)
             x = torch.randn(1, 3, 192, 192)
             got = cast(list[np.ndarray], net._pose_sess.run(None, {"image": x.numpy()}))
             with torch.no_grad():

@@ -46,10 +46,11 @@ def _reliable_palm_angle_rad(
     return math.atan2(dy, dx)
 
 
-class TwoStageAmodalBackend(HandDetectorBackend):
-    """Straight-through 2-stage pipeline: YOLO Detector -> ONNX Amodal SimCC / Joint-3D Pose."""
+JOINT_3D_OUTPUTS = ["simcc_x", "simcc_y", "vis_logits", "world_xyz_m", "relative_z"]
 
-    has_joint_depth = False
+
+class TwoStageAmodalBackend(HandDetectorBackend):
+    """Straight-through 2-stage pipeline: YOLO Detector -> ONNX Joint-3D Pose."""
 
     def __init__(
         self,
@@ -86,8 +87,9 @@ class TwoStageAmodalBackend(HandDetectorBackend):
             str(pose_onnx_path), sess_options=sess_opts, providers=["CPUExecutionProvider"]
         )
         self._inp_name = self._pose_sess.get_inputs()[0].name
-        self.has_joint_depth = [o.name for o in self._pose_sess.get_outputs()] == [
-            "simcc_x", "simcc_y", "vis_logits", "world_xyz_m", "relative_z"]
+        out_names = [o.name for o in self._pose_sess.get_outputs()]
+        if out_names != JOINT_3D_OUTPUTS:
+            raise ValueError(f"Expected 5-output Joint-3D ONNX {JOINT_3D_OUTPUTS}, got {out_names}")
         num_bins = int(self._pose_sess.get_outputs()[0].shape[-1])
         self._bins = np.linspace(AMODAL_MIN, AMODAL_MAX, num_bins, dtype=np.float32)
 
@@ -108,15 +110,6 @@ class TwoStageAmodalBackend(HandDetectorBackend):
             delta = math.atan2(math.sin(angle_rad - self._theta), math.cos(angle_rad - self._theta))
             self._theta += ROTATION_EMA * delta
         return math.degrees(self._theta) + 90.0
-
-    def pose_on_box(
-        self,
-        image_rgb: np.ndarray,
-        bbox_xyxy: np.ndarray,
-        landmarks=None,
-        landmarks_conf=None,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        return self._pose(image_rgb, bbox_xyxy, landmarks, landmarks_conf)[:2]
 
     def _pose(self, image_rgb, bbox_xyxy, landmarks, landmarks_conf=None, *, angle_deg: float | None = None):
         x1, y1, x2, y2 = [float(v) for v in bbox_xyxy]
@@ -145,21 +138,17 @@ class TwoStageAmodalBackend(HandDetectorBackend):
         )
         x = ((crop.astype(np.float32) / 255.0 - IMAGENET_MEAN) / IMAGENET_STD).transpose(2, 0, 1)[None]
         outputs = cast(list[np.ndarray], self._pose_sess.run(None, {self._inp_name: x}))
-        simcc_x, simcc_y, vis_logits = outputs[:3]
+        simcc_x, simcc_y, vis_logits, world_out, depth_out = outputs
         nx = (_softmax(simcc_x[0]) * self._bins).sum(axis=-1)
         ny = (_softmax(simcc_y[0]) * self._bins).sum(axis=-1)
         xy = np.stack([nx, ny], axis=-1)
         vis = _sigmoid(vis_logits[0]).astype(np.float32)
         inv = cv2.invertAffineTransform(M)
         kpts_px = (xy * self._pose_imgsz) @ inv[:, :2].T + inv[:, 2]
-        world: np.ndarray | None = None
-        depth: np.ndarray | None = None
-        if self.has_joint_depth:
-            # Metric vectors rotate back to camera axes without translation or scaling.
-            w = outputs[3][0].copy()
-            w[:, :2] = w[:, :2] @ (inv[:, :2] * scale).T
-            world = w
-            depth = outputs[4][0] * side
+        # Metric vectors rotate back to camera axes without translation or scaling.
+        world = world_out[0].copy()
+        world[:, :2] = world[:, :2] @ (inv[:, :2] * scale).T
+        depth = depth_out[0] * side
         return kpts_px, vis, world, depth
 
     def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]:
@@ -179,11 +168,7 @@ class TwoStageAmodalBackend(HandDetectorBackend):
             kpts_px, kpts_conf, world, depth = self._pose(
                 frame_rgb, det.bbox_xyxy, det.landmarks_px, det.landmarks_conf, angle_deg=angle_deg
             )
-            if self.has_joint_depth and (
-                world is None
-                or depth is None
-                or not all(np.isfinite(a).all() for a in (kpts_px, kpts_conf, world, depth))
-            ):
+            if not all(np.isfinite(a).all() for a in (kpts_px, kpts_conf, world, depth)):
                 continue
             results.append(
                 HandDetection(
@@ -193,7 +178,7 @@ class TwoStageAmodalBackend(HandDetectorBackend):
                     landmarks_conf=kpts_conf,
                     world_landmarks=world,
                     landmarks_z=depth,
-                    source_tag="Joint-3D" if self.has_joint_depth else "SimCC-S2",
+                    source_tag="Joint-3D",
                 )
             )
         return results

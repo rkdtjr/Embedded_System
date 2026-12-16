@@ -4,7 +4,7 @@ HInt VAL 80건(물체 쥔 손 40건 + 부분 손 40건)에서 1·2단계 조합�
 
 ```bash
 PYTHONPATH=src:. .venv/bin/python -m benchmarks.task_pair \
-  --models MP Hybrid A0 A2 path/to/best.onnx path/to/best_3d.onnx \
+  --models MP Hybrid path/to/best.onnx path/to/best_3d.onnx \
   --out results/joint_1216/task_pair
 ```
 

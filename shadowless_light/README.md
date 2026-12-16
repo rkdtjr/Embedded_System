@@ -9,11 +9,11 @@
 `shadowless_ai.run`은 1단계 검출기(`--detector`)와 2단계 자세 모델(`--pose`)을 각각 지정해 조합한다.
 - 단독 MediaPipe: `--pose data/models/hand_landmarker.task` (`--detector` 생략)
 - YOLO + MediaPipe: `--detector <yolo_ncnn> --pose data/models/hand_landmarks_detector.tflite`
-- YOLO + ONNX(SimCC / Joint-3D): `--detector <yolo_ncnn> --pose <model.onnx> --align --smooth-rotation`
+- YOLO + ONNX(Joint-3D): `--detector <yolo_ncnn> --pose <model.onnx> --align --smooth-rotation`
 
 Python 비전 런타임은 작업점, 손바닥 기반 광학 거리, 손바닥 잘림 여부, 3D `radial-thumb` 조명축을 계산해 Unix 소켓(`O,...`)으로 C 제어 데몬(`shadowless_ctrl`)에 보낸다. 4축 순기구학·손목 조준 IK·구–구 교차원 1D J1/J2 계획·거리 EMA·`shrink-lock`·0.4초 이탈 유지·50Hz 워치독은 모두 C(`shadowless_control.c` + `shadowless_ctrl.c`)에서 수행한다.
 
-3D 모델(MediaPipe, 5출력 Joint-3D)은 `postproc.py`에서 3D 뼈 길이 게이트(10프레임 학습 후 로그 중앙값 0.45 초과 시 드롭, 완전 이탈 시 기준 초기화), 5프레임 hold, 2D·3D One Euro 평활을 거친다. `--no-postproc`로 전체를 끄거나 `--no-filter`/`[f]`로 평활만 끌 수 있다.
+모든 자세 모델(MediaPipe, 5출력 Joint-3D)은 `postproc.py`에서 3D 뼈 길이 게이트(10프레임 학습 후 로그 중앙값 0.45 초과 시 드롭, 완전 이탈 시 기준 초기화), 5프레임 hold, 2D·3D One Euro 평활을 거친다. `--no-postproc`로 전체를 끄거나 `--no-filter`/`[f]`로 평활만 끌 수 있다.
 
 ## 1. 배선
 

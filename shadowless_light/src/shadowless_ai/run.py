@@ -8,8 +8,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from shadowless_ai.backends.base import HandDetectorBackend
+from shadowless_ai.backends.base import HandDetection, HandDetectorBackend
 from shadowless_ai.camera import CameraSource, LatestWebcam, OpenCVCameraSource, PiCamera2Source
+from shadowless_ai.geometry import estimate_target
 from shadowless_ai.observation import (
     CAMERA_FOVY_DEG,
     PALM_IN_VIEW_MIN,
@@ -17,8 +18,8 @@ from shadowless_ai.observation import (
     palm_points_in_view,
     radial_thumb_axis_camera,
 )
+from shadowless_ai.postproc import PostProcessor
 from shadowless_ai.socket_tx import ControlSocketSender
-from shadowless_ai.tracker import HybridTargetTracker, TrackerOutput
 
 HAND_CONNECTIONS = [
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -32,7 +33,9 @@ HAND_CONNECTIONS = [
 
 def draw_hud(
     frame_rgb: np.ndarray,
-    out: TrackerOutput,
+    det: HandDetection | None,
+    target_xy: np.ndarray | None,
+    tracking: bool,
     fps: float,
     backend_name: str,
     preview_flip: bool,
@@ -44,12 +47,12 @@ def draw_hud(
 ) -> np.ndarray:
     frame = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
 
-    if out.detection is not None:
-        bx = out.detection.bbox_xyxy.astype(int)
+    if det is not None:
+        bx = det.bbox_xyxy.astype(int)
         cv2.rectangle(frame, (bx[0], bx[1]), (bx[2], bx[3]), (255, 180, 0), 2)
-        if out.detection.landmarks_px is not None:
-            pts = out.detection.landmarks_px.astype(int)
-            kconf = out.detection.landmarks_conf
+        if det.landmarks_px is not None:
+            pts = det.landmarks_px.astype(int)
+            kconf = det.landmarks_conf
             vis = (kconf >= 0.5) if kconf is not None else np.ones(len(pts), dtype=bool)
             for s, e in HAND_CONNECTIONS:
                 if vis[s] and vis[e]:
@@ -60,8 +63,8 @@ def draw_hud(
                 if vis[idx]:
                     cv2.circle(frame, tuple(pt), 4, (255, 100, 0), -1, cv2.LINE_AA)
 
-    if out.valid and out.target_xy is not None:
-        tx, ty = int(round(float(out.target_xy[0]))), int(round(float(out.target_xy[1])))
+    if tracking and target_xy is not None:
+        tx, ty = int(round(float(target_xy[0]))), int(round(float(target_xy[1])))
         cv2.circle(frame, (tx, ty), 10, (0, 0, 255), -1, cv2.LINE_AA)
         cv2.circle(frame, (tx, ty), 15, (255, 255, 255), 2, cv2.LINE_AA)
         if axis_cam is not None:
@@ -71,10 +74,11 @@ def draw_hud(
     if preview_flip:
         frame = cv2.flip(frame, 1)
 
-    state_color = (0, 255, 0) if out.state == "TRACKING" else (0, 0, 255)
-    cv2.putText(frame, f"{out.state} | {fps:.1f} FPS | {backend_name}",
+    state = "TRACKING" if tracking else "HOLD"
+    state_color = (0, 255, 0) if tracking else (0, 0, 255)
+    cv2.putText(frame, f"{state} | {fps:.1f} FPS | {backend_name}",
                 (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.65, state_color, 2)
-    mode_tag = out.detection.source_tag if out.detection is not None and out.detection.source_tag else backend_name
+    mode_tag = det.source_tag if det is not None and det.source_tag else backend_name
     dist_txt = "?" if raw_dist_mm is None else f"{raw_dist_mm:.0f}mm"
     crop_txt = " cropped" if palm_cropped else ""
     cv2.putText(frame, f"mode={mode_tag} | filter={'ON' if filter_on else 'OFF'} [f] | d~{dist_txt}{crop_txt}",
@@ -157,7 +161,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--detector", type=_optional_path, default=None,
                         help="Stage-1 YOLO detector path (omit or 'none' for standalone MediaPipe .task)")
     parser.add_argument("--pose", type=Path, required=True,
-                        help="Stage-2 pose model (.onnx for SimCC/Joint-3D, .tflite/.task for MediaPipe)")
+                        help="Stage-2 pose model (.onnx Joint-3D, .tflite/.task MediaPipe)")
     parser.add_argument("--det-imgsz", type=int, default=256)
     parser.add_argument("--det-conf", type=float, default=0.30)
     parser.add_argument("--det-threads", type=int, help="CPU NCNN threads for Stage-1 detector")
@@ -171,7 +175,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--hand-scale", type=float, default=1.0)
     parser.add_argument("--no-filter", action="store_true", help="Start without One Euro smoothing")
     parser.add_argument("--no-postproc", action="store_true",
-                        help="Skip bone-ratio gate, short-gap hold and One Euro clean-up for 3D models")
+                        help="Skip bone-ratio gate, short-gap hold and One Euro clean-up")
     parser.add_argument("--socket-path", type=str, default="/tmp/shadowless_light.sock")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--preview-flip", action="store_true")
@@ -196,11 +200,6 @@ def parse_args(argv=None) -> argparse.Namespace:
     return args
 
 
-def _uses_3d_postproc(args: argparse.Namespace, backend: HandDetectorBackend) -> bool:
-    return (args.pose.suffix.lower() in (".tflite", ".task")
-            or getattr(backend, "has_joint_depth", False))
-
-
 def main() -> None:
     args = parse_args()
     backend = build_backend(args)
@@ -209,14 +208,7 @@ def main() -> None:
         toggle = getattr(backend, "toggle_rotation", None)
         if callable(toggle):
             toggle()
-    tracker = HybridTargetTracker()
-    postproc = None
-    if _uses_3d_postproc(args, backend) and not args.no_postproc:
-        from shadowless_ai.postproc import PostProcessor
-        postproc = PostProcessor(smooth=not args.no_filter)
-        tracker.smooth_kpts_enabled = False
-    else:
-        tracker.smooth_kpts_enabled = not args.no_filter
+    postproc = None if args.no_postproc else PostProcessor(smooth=not args.no_filter)
 
     sender = ControlSocketSender(args.socket_path)
     start_t = time.monotonic()
@@ -240,12 +232,12 @@ def main() -> None:
                 detections = []
             if postproc is not None:
                 detections = postproc(detections, t_capture)
-            out = tracker.update(detections, now)
 
             h, w = frame_rgb.shape[:2]
-            det = out.detection
-            target = out.target_xy
-            live = out.valid and not stale and target is not None and det is not None
+            det = max(detections, key=lambda d: d.score) if detections else None
+            est = estimate_target(det) if det is not None and not det.hold else None
+            live = est is not None and est.valid and est.target_xy is not None and not stale
+            target = est.target_xy if live and est is not None else None
             raw_dist = None
             axis_cam = None
             cropped = False
@@ -256,7 +248,7 @@ def main() -> None:
                 axis_cam = radial_thumb_axis_camera(det)
             sender.send_observation(
                 valid=live,
-                target_xy=target if live else None,
+                target_xy=target,
                 width=w,
                 height=h,
                 raw_distance_mm=raw_dist,
@@ -273,12 +265,15 @@ def main() -> None:
 
             if args.headless:
                 if frame_count % 30 == 0:
-                    print(f"[{out.state:<8}] fps={fps_ema:5.1f} valid={int(live)}")
+                    state = "TRACKING" if live else "HOLD"
+                    print(f"[{state:<8}] fps={fps_ema:5.1f} valid={int(live)}")
             else:
-                filter_on = postproc.smooth_enabled if postproc is not None else tracker.smooth_kpts_enabled
+                filter_on = postproc is not None and postproc.smooth_enabled
                 vis = draw_hud(
                     frame_rgb,
-                    out,
+                    det,
+                    target,
+                    live,
                     fps_ema,
                     backend.name,
                     args.preview_flip,
@@ -295,11 +290,8 @@ def main() -> None:
                     toggle = getattr(backend, "toggle_rotation", None)
                     if callable(toggle):
                         toggle()
-                if key == ord("f"):
-                    if postproc is not None:
-                        postproc.smooth_enabled = not postproc.smooth_enabled
-                    else:
-                        tracker.smooth_kpts_enabled = not tracker.smooth_kpts_enabled
+                if key == ord("f") and postproc is not None:
+                    postproc.smooth_enabled = not postproc.smooth_enabled
 
             if args.max_frames > 0 and frame_count >= args.max_frames:
                 break
