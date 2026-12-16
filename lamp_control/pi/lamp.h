@@ -63,6 +63,7 @@ typedef struct {
 
     /* L3a 조준 */
     double aim_gain, aim_deadband_deg;
+    double servo_lag_ms;      /* 명령 뒤 서보가 실제로 따라오기까지 걸리는 시간. 촬영 순간 자세를 이만큼 이전 명령으로 본다 */
     double aim_blend;         /* 조준점: 작업 지점(0) ~ 손바닥 중심(1) 사이 */
     double search_arm, search_ms;  /* 손을 못 찾으면 이 ARM 각도로 올려 넓게 봄 (0이면 끔) */
 

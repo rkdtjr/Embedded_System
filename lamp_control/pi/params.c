@@ -39,7 +39,7 @@ void lamp_params_default(LampParams *p)
     p->target_mode = TARGET_PINCH;
     p->work_ahead = 0.15;
 
-    p->aim_gain = 0.7;  p->aim_deadband_deg = 1.0;
+    p->aim_gain = 0.7;  p->aim_deadband_deg = 1.0;  p->servo_lag_ms = 0.0;
     p->aim_blend = 0.0;
     p->search_arm = 115.0;  p->search_ms = 2000.0;
 
@@ -66,7 +66,7 @@ static const PEntry TABLE[] = {
     E(yaw_sign), E(pitch_sign), E(base_follow_sign), E(mid_follow_sign), E(arm_up_sign),
     E(kb), E(ka), E(fovy_deg),
     E(require_pinch), E(pinch_on), E(pinch_off), E(min_score), E(t_stale_ms), E(t_lost_ms),
-    E(target_mode), E(work_ahead), E(aim_gain), E(aim_deadband_deg), E(aim_blend),
+    E(target_mode), E(work_ahead), E(aim_gain), E(aim_deadband_deg), E(aim_blend), E(servo_lag_ms),
     E(search_arm), E(search_ms),
     E(p_lo), E(p_hi), E(p_mid), E(p_tol), E(k_dist), E(dist_confirm), E(in_view_min),
     E(size_inframe_only),

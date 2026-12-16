@@ -134,8 +134,10 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
     double ey = atan((ay - f->h / 2.0) / fpx) * DEG;
     if (fabs(ex) < p->aim_deadband_deg) ex = 0;
     if (fabs(ey) < p->aim_deadband_deg) ey = 0;
+    /* 촬영 순간 실제 자세 = 그보다 servo_lag_ms 앞서 보낸 명령 (서보는 명령을 늦게 따라온다).
+     * 이 값이 작으면 아직 안 간 만큼을 이미 간 것으로 보고 또 더해서 넘친다(오버슈트). */
     double qc[LAMP_NJ];
-    joints_at(&c->j, f->t_cap_ms, qc);
+    joints_at(&c->j, f->t_cap_ms - (int64_t)p->servo_lag_ms, qc);
     c->yaw_eff_t = yaw_eff(p, qc) + p->yaw_sign * p->aim_gain * ex;
     c->pit_eff_t = pit_eff(p, qc) + p->pitch_sign * p->aim_gain * ey;
 

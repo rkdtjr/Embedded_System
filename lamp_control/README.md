@@ -72,8 +72,10 @@ Python이 보낸 손 랜드마크 21점에서 C가 세 가지를 계산한다.
 cd pi
 make pi              # wiringPi 필요. build/lamp_ctrl
 make test            # 단위 시험 (하드웨어 불필요)
-./build/lamp_ctrl -d /dev/ttyACM0 -p params.txt -l log.csv
+./build/lamp_ctrl -d /dev/ttyACM0 -p params_real.txt -l log.csv
 ```
+
+- `params_real.txt`: 실물 스탠드 보정값(첫 실물 시험 로그에서 정함). 팔 방향(`arm_up_sign -1`), 팔이 카메라 기울기에 주는 영향(`mid_follow_sign -1`, `ka 0.9`), 서보 지연(`servo_lag_ms 100`, 오버슈트 방지), 팔 기구 끝 여유(`min1 40`), 느린 속도. 시뮬레이션은 기본값을 쓴다.
 
 - Pico 펌웨어는 YunJJ의 `shadowless_light/shadowless_pico/shadowless_pico.ino`를 그대로 쓴다(`S,`/`L,` 형식 같음).
 - `params.txt`: 한 줄에 `이름 값`. `#` 뒤는 주석. 이름은 `pi/params.c` 참고.

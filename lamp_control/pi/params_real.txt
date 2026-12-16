@@ -1,0 +1,23 @@
+# 실물 스탠드(pi78) 보정값. 2026-12-16 첫 실물 시험 로그(lamp_real.csv)에서 정함
+#   ./build/lamp_ctrl -d /dev/ttyACM0 -p params_real.txt -l log.csv
+
+# 팔 방향: 팔 각도를 줄이면 실물은 위로 갔다(손이 작은데 계속 줄여 위쪽 끝에 부딪힘)
+arm_up_sign -1
+# 팔이 카메라 기울기에 주는 영향: 팔 60도 내릴 때 헤드가 55도 같이 내려가야 손이 화면에 남았다 -> 반대 부호, 0.9
+mid_follow_sign -1
+ka 0.9
+
+# 오버슈트: 헤드가 0.6초 주기로 11~18도 흔들림. 서보 지연을 넣고 조준 이득을 낮춤
+servo_lag_ms 100
+aim_gain 0.5
+aim_deadband_deg 1.5
+
+# 팔이 30도에서 기구 끝에 닿음 -> 여유를 둠
+min1 40
+
+# 처음에는 느리게 (기본: 40 30 90 90, 몸통 25)
+vmax0 15
+vmax1 15
+vmax2 40
+vmax3 40
+body_vmax 10
