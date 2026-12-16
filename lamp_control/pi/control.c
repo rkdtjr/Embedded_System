@@ -188,6 +188,35 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
     if (c->dist_active && fabs(c->palm_f - p->p_mid) < p->p_tol && ft->in_view >= p->in_view_min)
         c->dist_active = 0;
 
+    /* 다가가기 효과 확인: approach_check_deg 숙일 때마다 손바닥이 approach_min_gain배 커졌는지 본다.
+     * 못 미치면(손이 팔이 닿지 않는 쪽에 있거나 멀어지는 중이거나 잘못 잡힘) 다가가기를 멈추고,
+     * 손이 옆으로 옮기거나 손 크기가 20% 넘게 바뀌거나 approach_retry_ms가 지나면 지금 자리를 새 기준으로 다시 시도한다. */
+    if (p->approach_check_deg > 0) {
+        int approaching = c->dist_active && c->palm_f < p->p_mid && !c->shrink_lock;
+        if (c->app_lock) {
+            double moved = hypot(c->yaw_eff_t - c->app_yaw0, c->pit_eff_t - c->app_pit0);
+            double dsz = fabs(log(c->palm_f / c->app_palm0));
+            if (!approaching || moved > p->still_deg * 3 || dsz > log(1.2)
+                || f->t_cap_ms - c->app_lock_ms > (int64_t)p->approach_retry_ms) {
+                c->app_lock = 0;  c->app_palm0 = 0;
+            }
+        } else if (!approaching) {
+            c->app_palm0 = 0;
+        } else if (c->app_palm0 <= 0) {
+            c->app_arm0 = c->j.goal[J_ARM];  c->app_palm0 = c->palm_f;
+        } else {
+            double fwd = -p->arm_up_sign * (c->j.goal[J_ARM] - c->app_arm0);   /* 숙인 각도 */
+            if (fwd >= p->approach_check_deg) {
+                if (c->palm_f < p->approach_min_gain * c->app_palm0) {
+                    c->app_lock = 1;  c->app_lock_ms = f->t_cap_ms;  c->app_palm0 = c->palm_f;
+                    c->app_yaw0 = c->yaw_eff_t;  c->app_pit0 = c->pit_eff_t;
+                } else {
+                    c->app_arm0 = c->j.goal[J_ARM];  c->app_palm0 = c->palm_f;
+                }
+            }
+        }
+    }
+
     /* L3b "뒤에서 보기" 점수(도): 카메라가 작업 지점을 손등 쪽에서 비스듬히 내려다보는 정도.
      *   카메라가 보는 방향(영상 좌표) look = 헤드 요, (헤드 피치 + 팔 피치) 기울기
      *   카메라는 look의 반대쪽에 있으므로, -look이 손 방향(작업 지점 -> 손바닥)과 겹치는 만큼이 점수.
@@ -263,7 +292,10 @@ static void track_tick(LampCtrl *c, double dt)
         double lr = log(c->palm_f / p->p_mid);
         if (c->feat.in_view < p->in_view_min && lr < 0.15) lr = 0.15;   /* 손바닥이 잘리면 올림 */
         if (lr < 0 && c->shrink_lock) lr = 0;   /* 갑자기 작아진 손: 다가가지 않음 (멀어지는 쪽은 막지 않음) */
-        rate_a = p->arm_up_sign * p->k_dist * lr;
+        if (lr < 0 && c->app_lock) lr = 0;      /* 숙여도 손이 안 커짐: 다가가지 않음 */
+        if (lr < 0 && p->approach_max_deg > 0
+            && -p->arm_up_sign * (j->goal[J_ARM] - p->home[J_ARM]) >= p->approach_max_deg) lr = 0;   /* 너무 낮게 내려가지 않음 */
+        rate_a = p->arm_up_sign * ((lr < 0 && p->k_dist_in > 0) ? p->k_dist_in : p->k_dist) * lr;
     }
     rate_a = clampd(rate_a, -p->body_vmax, p->body_vmax);
 
@@ -303,6 +335,7 @@ void lamp_step(LampCtrl *c, int64_t now_ms, double dt, LampOutput *o)
                 c->dist_active = 0;  c->dist_count = 0;  c->occ_count = 0;
                 c->feat_init = 0;  c->hist_n = 0;  c->yaw_pref = 0.0;  c->move_count = 0;
                 c->shrink_lock = 0;  memset(c->palm_ht, 0, sizeof(c->palm_ht));  c->side_dir = 0;
+                c->app_lock = 0;  c->app_palm0 = 0;
             }
             c->st = ST_TRACK;
             c->feat = ft;

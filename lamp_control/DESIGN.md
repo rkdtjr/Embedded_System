@@ -130,6 +130,7 @@ Pi 실행 파일과 시뮬 구동기가 같은 코드를 쓴다.
 - 켜진 동안 속도 = `arm_up_sign · k_dist · ln(palm / p_mid)` (가까우면 올라감).
 - 헤드 피치가 홈에서 `pit_relief_deg`를 넘으면 그 여유 확보가 거리보다 우선한다.
 - 손바닥이 `shrink_win_ms`(0.3 s) 안에 `shrink_ratio` 아래로 갑자기 줄면(가까이서 손 일부를 작은 손으로 잘못 잡은 경우) 다가가지 않는다. 정상 크기(`p_lo` 이상)로 돌아오거나 손을 놓치거나 `shrink_lock_ms`가 지나면 풀린다. 기본 꺼짐, 실물 0.55.
+- 다가가기 완화(기본 꺼짐, 실물 켬): 다가갈 때 이득 `k_dist_in`(물러날 때는 `k_dist`), 거리 맞추기로 숙이는 한계 `approach_max_deg`(홈 기준), 효과 확인 `approach_check_deg`/`approach_min_gain`. 확인은 숙인 각도가 `approach_check_deg`에 이를 때마다 손바닥이 `approach_min_gain`배 넘게 커졌는지 본다. 못 미치면 손이 팔이 닿지 않는 쪽에 있거나 멀어지는 중이라고 보고 다가가기를 멈춘다. 손이 옆으로 옮기거나(조준 목표 `3*still_deg` 초과) 손 크기가 20% 넘게 바뀌거나 `approach_retry_ms`가 지나면 그 자리를 새 기준으로 다시 시도한다. 헤드 피치 여유 확보와 물러나기는 막지 않는다.
 
 **BASE: 보는 방향과 헤드 여유 (R3)**
 - 기본: 헤드 요를 `yaw_pref`(기본 0) 근처로 유지하도록 BASE가 넘겨받는다(YunJJ offload와 같은 생각). 데드밴드 `yaw_db_deg`.

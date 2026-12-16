@@ -252,6 +252,49 @@ static void test_shrink_lock(void)
 /* 옆에서 보기(side_release_deg > 0): 작은 흔들림으로는 안 풀리고, 크게 옮기면 풀리며, 방향은 유지.
  * 간단한 카메라 모델: 손 방향(환산 각도)과 카메라 방향의 차이만큼 영상에서 손이 벗어난다.
  * 실제 몸통 환산 비율은 제어기 값과 일부러 다르게 둔다(kb 0.8 -> 실제 0.65). */
+/* 다가가기 완화: 손바닥이 숙인 만큼 커지는(gain_per10, 10도당 배율) 간단한 모델에서 20초 뒤 팔이 얼마나 숙였나 */
+static double approach_run(double gain_per10, int check, double max_deg, double *palm_end)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.arm_up_sign = -1;  p.mid_follow_sign = -1;
+    p.pit_relief_deg = 999;  p.k_off = 0;  p.behind_deg = 999;  p.occ_trigger = 999;   /* 거리 동작만 본다 */
+    if (check) { p.approach_check_deg = 10;  p.approach_min_gain = 1.10;  p.approach_retry_ms = 60000; }
+    p.approach_max_deg = max_deg;
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    Hand hd;
+    VisionFrame f;
+    double s = 1.6;
+    for (int k = 0; k < 50 * 20; k++) {
+        double fwd = c.j.cmd[J_ARM] - p.home[J_ARM];          /* 실물: 각도가 커지면 숙임 */
+        s = 1.6 * pow(gain_per10, fwd / 10.0);                 /* palm 약 0.28에서 시작 */
+        if (k % 2 == 0) {
+            make_hand(&hd, 320, (float)(240 + 60 * s), (float)s);
+            frame_with(&f, k, k * 20, &hd);
+            lamp_on_frame(&c, &f, k * 20);
+        }
+        lamp_step(&c, k * 20, 0.02, &o);
+    }
+    if (palm_end) *palm_end = c.palm_f;
+    return o.cmd[J_ARM] - p.home[J_ARM];
+}
+
+static void test_approach_relief(void)
+{
+    double pe_on, pe_off;
+    double stuck_off = approach_run(1.0, 0, 0, NULL), stuck_on = approach_run(1.0, 1, 0, NULL);
+    double reach_off = approach_run(1.15, 0, 0, &pe_off), reach_on = approach_run(1.15, 1, 0, &pe_on);
+    double capped = approach_run(1.0, 0, 30, NULL);
+    printf("  approach: unreachable off %.1f on %.1f | reachable off %.1f (palm %.2f) on %.1f (palm %.2f) | max30 %.1f deg\n",
+           stuck_off, stuck_on, reach_off, pe_off, reach_on, pe_on, capped);
+    CHECK(stuck_off > 50, "%.1f", stuck_off);                       /* 확인 없음: 손이 안 커져도 끝까지 숙임 */
+    CHECK(stuck_on < 25, "%.1f", stuck_on);                        /* 확인 있음: 몇 번 시도하고 멈춤 */
+    CHECK(pe_on > 0.38, "palm %.2f", pe_on);     /* 닿는 손이면 확인이 있어도 목표 크기까지 다가감 */
+    CHECK(capped < 33, "%.1f", capped);                          /* 숙임 한계 */
+}
+
 static void test_side_sticky(void)
 {
     LampParams p;
@@ -317,6 +360,7 @@ int main(void)
     test_control();
     test_shrink_lock();
     test_side_sticky();
+    test_approach_relief();
     test_params();
     printf("%d/%d checks passed\n", checks - fails, checks);
     return fails ? 1 : 0;

@@ -66,12 +66,19 @@ typedef struct {
     double servo_lag_ms;
     double shrink_ratio;      /* 손바닥이 shrink_ms_win 안에 이 비율 아래로 줄면 잘못 잡은 것으로 봄 (0이면 끔) */
     double shrink_win_ms, shrink_lock_ms;
-    double side_release_deg;  /* >0: 옆보기는 손이 이 각도 넘게 옮겨야 풀림, 방향은 손을 놓칠 때까지 유지. 0: 손이 잠깐 움직이면 풀림 */      /* 명령 뒤 서보가 실제로 따라오기까지 걸리는 시간. 촬영 순간 자세를 이만큼 이전 명령으로 본다 */
+    double side_release_deg;  /* >0: 옆보기는 손이 이 각도 넘게 옮겨야 풀림, 방향은 손을 놓칠 때까지 유지. 0: 손이 잠깐 움직이면 풀림 */
+    /* servo_lag_ms: 명령 뒤 서보가 실제로 따라오기까지 걸리는 시간. 촬영 순간 자세를 이만큼 이전 명령으로 본다 */
     double aim_blend;         /* 조준점: 작업 지점(0) ~ 손바닥 중심(1) 사이 */
     double search_arm, search_ms;  /* 손을 못 찾으면 이 ARM 각도로 올려 넓게 봄 (0이면 끔). arm_up_sign +1 기준, -1이면 홈 반대쪽 */
 
     /* L3b 거리 (손바닥 크기 / 영상 높이) */
     double p_lo, p_hi, p_mid, p_tol, k_dist, dist_confirm, in_view_min;
+    /* 다가가기(팔 숙이기) 완화. 모두 0이면 끔 */
+    double k_dist_in;          /* 다가갈 때 이득 (0이면 k_dist). 물러날 때는 k_dist */
+    double approach_max_deg;   /* 거리 맞추기로는 홈에서 이 각도 넘게 숙이지 않음 (헤드 여유 확보는 예외) */
+    double approach_check_deg; /* 이만큼 숙일 때마다 손바닥이 approach_min_gain배 넘게 커졌는지 확인 */
+    double approach_min_gain;  /* 못 미치면 숙여도 소용없다고 보고 다가가기를 멈춤 */
+    double approach_retry_ms;  /* 멈춘 뒤 손이 옮기거나(옆으로, 크기 20%) 이 시간이 지나면 다시 시도 */
     double size_inframe_only;  /* 1이면 손 크기를 화면 안 뼈로만 잰다 */
 
     /* L3b 가림 */
@@ -143,6 +150,10 @@ typedef struct {
     int     palm_hi;
     int     shrink_lock;      /* 갑자기 작아진 뒤 다가가기 멈춤 */
     int64_t shrink_ms;
+    double  app_arm0, app_palm0;  /* 다가가기 확인 기준: 그때의 팔 목표와 손바닥 크기 (app_palm0 0이면 기준 없음) */
+    int     app_lock;             /* 숙여도 손이 안 커져서 다가가기를 멈춤 */
+    int64_t app_lock_ms;
+    double  app_yaw0, app_pit0;   /* 멈췄을 때의 조준 목표 (손이 옮겼는지 보기) */
 
     int     pinch;            /* 핀치 히스테리시스 상태 */
     float   prev_cx, prev_cy; int has_prev;
