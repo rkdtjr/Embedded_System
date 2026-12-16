@@ -605,13 +605,12 @@ static void test_light_seek(void)
     CHECK(a.moves < 8 && b.moves < 10 && cc.moves < 10, "settles, no endless hunting (%d %d %d)", a.moves, b.moves, cc.moves);
 }
 
-/* ---------- 손바닥 수직 / 손 작게 (light_mode 3) ----------
- * 받침이 옆으로 가면(P = 받침 - 90) 손이 가로로 납작해 보인다(넓이 x cos).
- * 손바닥이 보이면 손바닥이 tilt도 기울어 있어 P = tilt 근처에서 가장 넓다 -> 그 근처에서 멈춰야.
- * 손등이 보이면 옆으로 갈수록 작다 -> 끝(light_max_deg)까지 가야. side는 MediaPipe 표시('L'/'R')로 손바닥/손등을 바꿈. */
-typedef struct { double P, pref; int palm_up, moves; } Seek3Res;
+/* ---------- 5-17 일직선 찾기 (light_mode 3) ----------
+ * 받침 P(= 받침 - 90)에서 손이 가로로 |sin(P - e)| 배로 보인다고 둔다: P = e에서 검지 뿌리와 새끼 뿌리가 겹침.
+ * (make_hand는 손가락이 위, 5-17이 가로라 가로로 줄이면 5-17만 짧아지고 손바닥 길이 0-9는 그대로) */
+typedef struct { double P, r0, r1; int moves; } Seek3Res;
 
-static Seek3Res seek3_run(char side, double tilt, double side_sign)
+static Seek3Res seek3_run(double e, double side_sign)
 {
     LampParams p;
     lamp_params_default(&p);
@@ -626,13 +625,12 @@ static Seek3Res seek3_run(char side, double tilt, double side_sign)
     VisionFrame f;
     HandFeat ft;
     make_hand(&hd, 320, 400, 2.0f);
-    hd.side = side;
     features_compute(&hd, 640, 480, &p, &ft);
     double ax0 = ft.work_x - 320, ay0 = ft.work_y - 400;
     double fpx = 240.0 / tan(p.fovy_deg / 2 * 3.14159265358979 / 180);
     Seek3Res r;
     memset(&r, 0, sizeof(r));
-    r.palm_up = ft.palm_up;
+    r.r0 = -1;
     double last = 0;
     for (int k = 0; k < 50 * 45; k++) {
         double cy = (o.cmd[J_HYAW] - 90) + 0.65 * (o.cmd[J_BASE] - 90);
@@ -641,30 +639,32 @@ static Seek3Res seek3_run(char side, double tilt, double side_sign)
         double py = 240 + fpx * tan((0 - cp) * 3.14159265358979 / 180);
         if (k % 2 == 0) {
             make_hand(&hd, (float)(px - ax0), (float)(py - ay0), 2.0f);
-            hd.side = side;
             double P = o.cmd[J_BASE] - 90;
-            double sq = cos((P - tilt) * 3.14159265358979 / 180);
+            double sq = 0.03 + fabs(sin((P - e) * 3.14159265358979 / 180));
             for (int i = 0; i < LAMP_NLM; i++) hd.p[i].x = (float)(px + (hd.p[i].x - px) * sq);
             frame_with(&f, k, k * 20, &hd);
             lamp_on_frame(&c, &f, k * 20);
+            features_compute(&hd, 640, 480, &p, &ft);
+            if (r.r0 < 0) r.r0 = ft.line_ratio;
+            r.r1 = ft.line_ratio;
         }
         lamp_step(&c, k * 20, 0.02, &o);
         if (c.yaw_pref != last) { r.moves++;  last = c.yaw_pref; }
     }
-    r.P = o.cmd[J_BASE] - 90;  r.pref = c.yaw_pref;
+    r.P = o.cmd[J_BASE] - 90;
     return r;
 }
 
-static void test_light_palm(void)
+static void test_light_line(void)
 {
-    /* make_hand는 엄지가 +x, 손가락이 위: 실제 왼손('R' 표시)이면 손등, 실제 오른손('L' 표시)이면 손바닥 */
-    Seek3Res up = seek3_run('L', 20, 1), up2 = seek3_run('L', 20, -1), back = seek3_run('R', 0, 1);
-    printf("  palm: up(flag %d) base %+.0f (%d moves) | first guess other way base %+.0f (%d) | back(flag %d) base %+.0f pref %+.0f (%d)\n",
-           up.palm_up, up.P, up.moves, up2.P, up2.moves, back.palm_up, back.P, back.pref, back.moves);
-    CHECK(up.palm_up == 1 && back.palm_up == 0, "palm/back detection (%d, %d)", up.palm_up, back.palm_up);
-    CHECK(fabs(up.P - 20) < 10 && fabs(up2.P - 20) < 10, "palm visible: stops near the palm normal (%+.0f, %+.0f)", up.P, up2.P);
-    CHECK(fabs(back.pref) > 39, "back visible: goes to the side limit where the hand looks smallest (pref %+.0f)", back.pref);
-    CHECK(up.moves < 8 && up2.moves < 10 && back.moves < 8, "settles (%d %d %d)", up.moves, up2.moves, back.moves);
+    Seek3Res a = seek3_run(20, 1), b = seek3_run(20, -1), m = seek3_run(-30, 1), z = seek3_run(3, 1);
+    printf("  line: e+20 base %+.0f ratio %.2f->%.2f (%d moves) | first guess other way %+.0f (%d) | e-30 %+.0f %.2f->%.2f (%d) | already lined up %+.0f (%d)\n",
+           a.P, a.r0, a.r1, a.moves, b.P, b.moves, m.P, m.r0, m.r1, m.moves, z.P, z.moves);
+    CHECK(fabs(a.P - 20) < 6 && fabs(b.P - 20) < 6, "goes to where 5 and 17 line up (%+.0f, %+.0f)", a.P, b.P);
+    CHECK(fabs(m.P + 30) < 6, "other side (%+.0f)", m.P);
+    CHECK(a.r1 < 0.2 && m.r1 < 0.2, "ratio becomes small (%.2f, %.2f)", a.r1, m.r1);
+    CHECK(z.moves == 0, "already lined up: does not move (%d)", z.moves);
+    CHECK(a.moves < 8 && b.moves < 10 && m.moves < 8, "settles (%d %d %d)", a.moves, b.moves, m.moves);
 }
 
 /* ---------- 방향 부호 보정 ----------
@@ -740,7 +740,7 @@ int main(void)
     test_side_default();
     test_light_plane();
     test_light_seek();
-    test_light_palm();
+    test_light_line();
     test_calib();
     test_params();
     printf("%d/%d checks passed\n", checks - fails, checks);

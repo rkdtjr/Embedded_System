@@ -156,8 +156,8 @@ static void seek_update(LampCtrl *c, const HandFeat *ft, int still, int64_t t)
 
     /* 줄일 값. 모드 2: 작업 지점 주변 가림. 모드 3: 손바닥이 보이면 -손바닥 넓이(수직일 때 가장 큼), 아니면 손 넓이 */
     int m3 = p->light_mode > 2.5;
-    int pu = ft->palm_up == 1;                                     /* 손바닥이 보임 / 그 밖(손등, 옆으로 선 손) */
-    double cost = m3 ? (pu ? -ft->palm_area : ft->hand_area) : ft->occlusion;
+    int pu = 0;                                                    /* (손바닥/손등 구분은 쓰지 않음) */
+    double cost = m3 ? ft->line_ratio : ft->occlusion;             /* 모드 3: 5-17이 짧게 보일수록(겹칠수록) 좋음 */
     /* 손이 멈춰 있는 동안의 최근 값 */
     if (still) {
         c->occ_win[c->occ_wi] = (float)cost;
@@ -179,7 +179,7 @@ static void seek_update(LampCtrl *c, const HandFeat *ft, int still, int64_t t)
         double m = 0;
         for (int i = 0; i < c->occ_wn; i++) m += c->occ_win[i];
         m /= c->occ_wn;
-        if (m3 ? (c->seek_done && pu == c->seek_palm) : m <= p->light_occ_on) break;
+        if (m3 ? ((c->seek_done && pu == c->seek_palm) || m <= 0.10) : m <= p->light_occ_on) break;
         c->seek_palm = pu;
         /* 첫 방향: 작업 지점 쪽(손끝 쪽 옆). 카메라를 영상 +x 쪽에 두려면 헤드 요는 -yaw_sign 쪽 */
         double vx = ft->work_x - ft->center_x, vn = hypot(vx, ft->work_y - ft->center_y);
@@ -210,10 +210,10 @@ static void seek_update(LampCtrl *c, const HandFeat *ft, int still, int64_t t)
         if (++c->seek_n < SEEK_MEAS_N) break;
         {
             double j = c->seek_acc / c->seek_n;
-            double need = m3 ? 0.025 * fabs(c->seek_best_j) : 0.03;   /* 모드 3: 2.5% 넘게 나아져야 */
+            double need = m3 ? 0.04 : 0.03;                         /* 이만큼 넘게 나아져야 같은 쪽으로 더 감 */
             if (j < c->seek_best_j - need) {                        /* 나아짐: 기억하고 같은 쪽으로 */
                 c->seek_best_pref = c->yaw_pref;  c->seek_best_j = j;
-                if (!m3 && j <= p->light_occ_off) {
+                if (j <= (m3 ? 0.10 : p->light_occ_off)) {        /* 충분히 겹침/안 가림: 여기서 끝 */
                     c->seek_st = SK_IDLE;  c->seek_cool_ms = t + 3000;  c->seek_done = 1;
                     c->seek_yaw0 = c->yaw_eff_t;  c->seek_pit0 = c->pit_eff_t;
                 } else seek_step(c, t);

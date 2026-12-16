@@ -87,7 +87,7 @@ typedef struct {
     double still_deg, still_frames, side_deg, behind_deg;
     double side_sign;         /* 옆보기 방향 부호. 시뮬 +1, 실물은 반대(-1): 오른손이면 왼쪽에서 비추도록 */
     double light_mode;        /* 1: 손 벡터에 수직인 평면 위, 2: 가림이 최소인 곳을 찾아감,
-                                 3: 손바닥이 보이면 손바닥 면적 최대(수직), 아니면 손 면적 최소 (모두 옆보기·가림 판단 대신) */
+                                 3: 검지 뿌리(5)와 새끼 뿌리(17)가 일직선으로 겹쳐 보이는 곳을 찾아감 (모두 옆보기·가림 판단 대신) */
     double palm_sign;         /* 손바닥/손등 판단 부호. 반대로 나오면 -1 (MediaPipe 왼손/오른손 표시는 거울 영상 기준) */
     double light_step_deg;    /* light_mode 2: 한 번에 옮겨 보는 각 */
     double light_occ_on, light_occ_off;   /* light_mode 2: 가림이 이보다 크면 찾기 시작, 이보다 작아지면 그만 */
@@ -121,6 +121,7 @@ typedef struct {
     float hand_area;  /* 손 21점 볼록 껍질 넓이 / 화면 높이^2 */
     float palm_area;  /* 손바닥 다각형(손목, 엄지 뿌리, 손가락 뿌리 4개) 넓이 / 화면 높이^2 */
     int   palm_up;    /* 1: 손바닥이 카메라 쪽, 0: 손등, -1: 옆으로 섬(판단 안 함) */
+    float line_ratio; /* 화면 속 검지 뿌리(5)-새끼 뿌리(17) 길이 x1.4 / 손바닥 길이. 0이면 두 점이 한 시선 위에 겹침 */
 } HandFeat;
 
 void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFeat *out);

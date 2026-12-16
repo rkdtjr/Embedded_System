@@ -122,6 +122,8 @@ void features_compute(const Hand *hd, int w, int h, const LampParams *p, HandFea
         float hs = (hd->side == 'L' ? 1.0f : -1.0f) * (float)p->palm_sign;
         if (fabsf(pa) < 0.2f * palm * palm) o->palm_up = -1;
         else o->palm_up = pa * hs < 0 ? 1 : 0;
+        float l517 = hypotf(q[5].x - q[17].x, q[5].y - q[17].y);
+        o->line_ratio = palm > 1.0f ? fminf(1.4f * l517 / palm, 1.0f) : 1.0f;
     }
 
     for (int i = 0; i < 5; i++) {

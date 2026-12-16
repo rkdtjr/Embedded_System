@@ -153,7 +153,7 @@ static void *log_thread(void *arg)
 {
     FILE *fp = (FILE *)arg;
     fprintf(fp, "t_ms,state,base,arm,hpit,hyaw,led,valid,palm,occ,pinch,work_x,work_y,in_view,"
-                "palm_f,occ_f,behind_f,yaw_t,pit_t,yaw_pref,dist_active,latency_ms,tilt_f,palm_up,hand_area,palm_area\n");
+                "palm_f,occ_f,behind_f,yaw_t,pit_t,yaw_pref,dist_active,latency_ms,tilt_f,palm_up,hand_area,palm_area,line_ratio\n");
     while (g_running || g_log_r != g_log_w) {
         pthread_mutex_lock(&g_log_lock);
         while (g_log_r != g_log_w) {
@@ -161,12 +161,12 @@ static void *log_thread(void *arg)
             g_log_r++;
             pthread_mutex_unlock(&g_log_lock);
             const LampOutput *o = &r.o;
-            fprintf(fp, "%lld,%s,%.2f,%.2f,%.2f,%.2f,%d,%d,%.4f,%.3f,%.3f,%.1f,%.1f,%d,%.4f,%.3f,%.1f,%.2f,%.2f,%.1f,%d,%lld,%.1f,%d,%.4f,%.4f\n",
+            fprintf(fp, "%lld,%s,%.2f,%.2f,%.2f,%.2f,%d,%d,%.4f,%.3f,%.3f,%.1f,%.1f,%d,%.4f,%.3f,%.1f,%.2f,%.2f,%.1f,%d,%lld,%.1f,%d,%.4f,%.4f,%.3f\n",
                     (long long)r.t, lamp_state_name(o->state), o->cmd[0], o->cmd[1], o->cmd[2], o->cmd[3],
                     o->led, o->feat.valid, o->feat.palm_ratio, o->feat.occlusion, o->feat.pinch_ratio,
                     o->feat.work_x, o->feat.work_y, o->feat.in_view, o->palm_f, o->occ_f, o->behind_f,
                     o->yaw_eff_t, o->pit_eff_t, o->yaw_pref, o->dist_active, (long long)o->latency_ms, o->tilt_f,
-                    o->feat.palm_up, o->feat.hand_area, o->feat.palm_area);
+                    o->feat.palm_up, o->feat.hand_area, o->feat.palm_area, o->feat.line_ratio);
             pthread_mutex_lock(&g_log_lock);
         }
         pthread_mutex_unlock(&g_log_lock);
