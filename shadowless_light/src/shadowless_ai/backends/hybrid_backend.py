@@ -139,6 +139,7 @@ class HybridYOLOMediaPipeBackend(HandDetectorBackend):
             world_landmarks=metric,
             handedness=hand,
             source_tag=f"MP-S2 (p={presence:.2f})",
+            landmarks_z=(raw[:, 2] * np.linalg.norm(linear[:, 0])).astype(np.float32),
         )
 
     def detect(self, image_rgb: np.ndarray) -> list[HandDetection]:

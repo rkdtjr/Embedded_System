@@ -105,8 +105,10 @@ def draw_hud(
         label = "?" if dist is None else f"{dist:.0f}"
         align = image_ctrl.align_error_deg
         side = "-" if align is None else f"{align:.0f}deg"
+        flags = "".join(f" {name}" for name, on in (("shrink-lock", image_ctrl.shrink_locked),
+                                                     ("cropped", image_ctrl.palm_cropped)) if on)
         cv2.putText(frame, f"2D palm ~{label}mm / goal {image_ctrl.target_mm:.0f}mm | "
-                    f"{image_ctrl.light_axis_mode} {side}",
+                    f"{image_ctrl.light_axis_mode} {side}{flags}",
                     (12, 84), cv2.FONT_HERSHEY_SIMPLEX, .52, (180, 255, 180), 2)
     if world_step is not None:
         b = world_step.belief
@@ -259,6 +261,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--max-speed-deg-s", type=float, default=30.0)
     parser.add_argument("--coast-ms", type=float, default=300.0)
     parser.add_argument("--no-filter", action="store_true", help="Start without One Euro smoothing")
+    parser.add_argument("--no-postproc", action="store_true",
+                        help="mediapipe/hybrid: skip the bone-ratio gate, short-gap hold and One Euro clean-up")
     parser.add_argument("--socket-path", type=str, default="/tmp/shadowless_light.sock")
     parser.add_argument("--stationary-camera", action="store_true",
                         help="Preview joint commands with the camera fixed at neutral")
@@ -313,6 +317,12 @@ def main() -> None:
         coast_timeout_sec=0. if args.backend == "hybrid" else args.coast_ms / 1000.0,
     )
     tracker.smooth_kpts_enabled = not args.no_filter
+    postproc = None
+    if args.backend in ("mediapipe", "hybrid") and not args.no_postproc:
+        from shadowless_ai.postproc import PostProcessor
+        postproc = PostProcessor()
+        # PostProcessor smooths the keypoints itself; avoid a second filter.
+        tracker.smooth_kpts_enabled = False
     image_ctrl = None
     world_ctrl = None
     if args.control_mode == "image2d":
@@ -362,18 +372,21 @@ def main() -> None:
             stale = args.source == "picam" and now - t_capture >= 0.3
             if stale:
                 detections = []
+            if postproc is not None:
+                detections = postproc(detections, t_capture)
+            held = any(d.hold for d in detections)
             out = tracker.update(frame_rgb, detections, now)
 
             h, w = frame_rgb.shape[:2]
             world_step: WorldControlStep | None = None
             if image_ctrl is not None:
                 active, angles = image_ctrl.step(
-                    out.target_xy if out.valid and not stale else None,
+                    out.target_xy if out.valid and not stale and not held else None,
                     out.detection, w, h, now,
                 )
                 sender.send_joints(active, angles, ts_ms)
             elif world_ctrl is not None:
-                allow_track = (args.track_mode == "always" or out.valid) and not stale
+                allow_track = (args.track_mode == "always" or out.valid) and not stale and not held
                 if args.backend == "hybrid" and not detections:
                     allow_track = False
                 det_for_belief = out.detection if out.detection is not None else (

@@ -13,6 +13,10 @@ class HandDetection:
     world_landmarks: np.ndarray | None = None
     handedness: str | None = None
     source_tag: str = ""
+    # Image-plane depth of each landmark in pixels (MediaPipe z scaled like x).
+    landmarks_z: np.ndarray | None = None
+    # Repeated from an earlier frame by PostProcessor to bridge a short gap.
+    hold: bool = False
 
 
 class HandDetectorBackend(Protocol):

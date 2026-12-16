@@ -12,7 +12,8 @@ MIN_ELEVATION = math.radians(35.)
 BASE_RATE_DEG_S = 25.
 BASE_GAIN = 3.
 NORMAL_TAU_S = .2
-DISTANCE_TAU_S = .3
+# Per-frame EMA weight on palm size (inverse distance), as in lamp-control.
+SIZE_EMA = .3
 HAND_CONFIRM_FRAMES = 3
 AIM_GAIN_DEG_S = 60.
 # Start and stop thresholds; the gap between them keeps noise from toggling motion.
@@ -25,6 +26,16 @@ PLAN_SWITCH_RATIO = .15
 WORK_TAU_S = .25
 DROPOUT_HOLD_S = .4
 DISTANCE_HOLD_S = .5
+# A palm that shrinks below this share of its size within the window was
+# likely a close hand re-detected as just its fingers: do not approach it.
+SHRINK_RATIO = .55
+SHRINK_WINDOW_S = .3
+SHRINK_LOCK_S = 2.
+# With fewer palm points (wrist and finger MCPs) in frame, treat the hand as
+# at least this much too close so the lamp backs off.
+PALM_POINTS = (0, 5, 9, 13, 17)
+PALM_IN_VIEW_MIN = 4
+CROPPED_SIZE_GAIN = math.exp(.15)
 
 
 def palm_normal_camera(det: HandDetection) -> np.ndarray | None:
@@ -159,6 +170,14 @@ def palm_distance_mm(det: HandDetection, focal_px: float, hand_scale: float) -> 
     return focal_px / float(np.percentile(scales, 75))
 
 
+def palm_points_in_view(det: HandDetection, width: int, height: int) -> int:
+    pts = det.landmarks_px
+    if pts is None or len(pts) < 21:
+        return len(PALM_POINTS)
+    palm = np.asarray(pts, dtype=np.float64)[list(PALM_POINTS), :2]
+    return int(((palm >= 0) & (palm < (width, height))).all(axis=1).sum())
+
+
 def lamp_goal_direction(axis_world: np.ndarray) -> np.ndarray | None:
     """Direction from the work point to the lamp: the hand axis, kept above the horizon."""
     horizontal = math.hypot(axis_world[0], axis_world[1])
@@ -242,6 +261,8 @@ class ImageController:
         self.distance_mm = None
         self.light_axis = None
         self.align_error_deg = None
+        self.shrink_locked = False
+        self.palm_cropped = False
         self.goal_q = None
         self.limits = np.asarray(JOINT_RANGE_DEG)
         self._reset()
@@ -256,8 +277,7 @@ class ImageController:
         self.goal_q = None
         self._moving = False
         self._aim_on = [False, False]
-        self._distance = None
-        self._distance_time = None
+        self._reset_distance()
         self._seen_time = None
         self._work = None
 
@@ -287,16 +307,32 @@ class ImageController:
             return None
         return self._axis_world
 
-    def _filtered_distance(self, raw, now, dt):
-        if raw is not None:
-            if self._distance is None:
-                self._distance = raw
-            else:
-                self._distance += (1. - math.exp(-dt / DISTANCE_TAU_S)) * (raw - self._distance)
-            self._distance_time = now
-        elif self._distance_time is not None and now - self._distance_time > DISTANCE_HOLD_S:
-            self._distance = None
-        return self._distance
+    def _reset_distance(self):
+        self._size = None
+        self._distance_time = None
+        self._recent = []
+        self._shrink_ref = None
+        self._shrink_time = None
+
+    def _filtered_distance(self, raw, now):
+        if raw is None:
+            if self._distance_time is not None and now - self._distance_time > DISTANCE_HOLD_S:
+                self._reset_distance()
+            return None if self._size is None else 1. / self._size
+        self._distance_time = now
+        self._recent = [(t, d) for t, d in self._recent if now - t <= SHRINK_WINDOW_S]
+        nearest = min((d for _, d in self._recent), default=None)
+        self._recent.append((now, raw))
+        if nearest is not None and nearest < self.target_mm and raw * SHRINK_RATIO > nearest:
+            self._shrink_ref, self._shrink_time = nearest, now
+        if self._shrink_time is not None and (raw * SHRINK_RATIO <= self._shrink_ref
+                                              or now - self._shrink_time > SHRINK_LOCK_S):
+            self._shrink_ref = self._shrink_time = None
+        size = 1. / raw
+        if self._shrink_time is not None and self._size is not None:
+            size = max(size, self._size)  # backing off is still allowed
+        self._size = size if self._size is None else self._size + SIZE_EMA * (size - self._size)
+        return 1. / self._size
 
     def _aim_rates(self, errors):
         rates = np.zeros(2)
@@ -344,6 +380,7 @@ class ImageController:
         self.distance_mm = None
         self.light_axis = None
         self.align_error_deg = None
+        self.shrink_locked = self.palm_cropped = False
         if target is None or not np.isfinite(target).all() or det is None:
             # Ride out a short dropout toward the last plan instead of stopping.
             if (self.goal_q is not None and self._seen_time is not None
@@ -355,8 +392,9 @@ class ImageController:
         self._seen_time = now
 
         focal = height / (2 * math.tan(math.radians(CAMERA_FOVY_DEG) / 2))
-        self.distance_mm = self._filtered_distance(
-            palm_distance_mm(det, focal, self.hand_scale), now, dt)
+        self.distance_mm = self._filtered_distance(palm_distance_mm(det, focal, self.hand_scale), now)
+        self.shrink_locked = self._shrink_time is not None
+        self.palm_cropped = palm_points_in_view(det, width, height) < PALM_IN_VIEW_MIN
         x, y = target - np.array([width / 2, height / 2])
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         # At yaw 180 the camera is 20 mm to +Y of the LED.
@@ -367,6 +405,8 @@ class ImageController:
         fk = forward_kinematics(np.radians(self.angles), camera_yaw_deg=self.camera_yaw_deg)
         # Unknown depth puts the work point at the goal distance, so the plan holds it.
         depth = (self.distance_mm or self.target_mm) / 1000.
+        if self.palm_cropped:
+            depth = min(depth, self.target_mm / CROPPED_SIZE_GAIN / 1000.)
         work = fk.p_camera + fk.R_world_cam @ (np.array([x / focal, y / focal, 1.]) * depth)
         # The hand is nearly still in the world; smoothing there keeps estimate
         # noise from steering the plan as the camera moves.

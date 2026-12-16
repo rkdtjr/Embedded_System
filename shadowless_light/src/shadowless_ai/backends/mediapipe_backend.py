@@ -66,6 +66,7 @@ class MediaPipeHandBackend:
                 [[lm.x * cw - pad_x, lm.y * ch - pad_y] for lm in hand_lms],
                 dtype=np.float32,
             )
+            depth = np.array([lm.z * cw for lm in hand_lms], dtype=np.float32)
             bbox = np.array(
                 [pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()],
                 dtype=np.float32,
@@ -91,6 +92,7 @@ class MediaPipeHandBackend:
                     landmarks_px=pts,
                     world_landmarks=world_pts,
                     handedness=handedness,
+                    landmarks_z=depth,
                 )
             )
         return detections
