@@ -194,7 +194,7 @@ def main():
             if len(rows)%10 == 0:
                 print(len(rows),flush=True)
     (args.out/'scores.json').write_text(json.dumps(rows,indent=2))
-    from benchmarks.task_report import report
+    from train.benchmarks.task_report import report
     report(args.out)
 
 

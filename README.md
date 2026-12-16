@@ -1,8 +1,44 @@
-# Embedded_System
-
-임베디드 시스템 실습 코드 모음.
-
-| 폴더 | 내용 |
+| Path | Description |
 |---|---|
-| [servo_mg996r](servo_mg996r/) | Raspberry Pi 5 + Raspberry Pi Pico로 MG996R 서보모터 제어 (wiringPi 시리얼, Pico PWM, 속도 조절) |
-| [shadowless_light](shadowless_light/) | 손을 따라가는 무영 스탠드: Raspberry Pi 5 카메라 손 추적 (YOLO, SimCC), Pico 서보 4축 제어, 모델 학습과 평가 |
+| [src/shadowless_ai](src/shadowless_ai/) | On-device hand tracking, post-processing, and observation sender (Python, Pi 5) |
+| [src/control](src/control/) | 4-axis kinematics, IK, trajectory planner, and 50Hz motor control daemon (C, wiringPi) |
+| [src/pico](src/pico/) | 4-axis servo & LED PWM firmware (Raspberry Pi Pico) |
+| [train](train/) | Joint-3D / YOLO model training and HInt 80-case benchmarks |
+| [tests](tests/) | C (ASan/UBSan) and Python invariant tests |
+| [check.sh](check.sh) | Ruff, Pyright, Clang Static Analyzer, and test runner |
+
+---
+
+# TODO
+
+## 1. 프로젝트 개요
+
+TODO
+
+## 2. 시스템 구성
+
+TODO
+
+## 3. 온디바이스 AI 구현
+
+TODO
+
+## 4. 멀티태스킹·동기화 구현
+
+TODO
+
+## 5. 빌드 및 실행 방법
+
+TODO
+
+## 6. 데모 소개
+
+TODO
+
+## 7. 문제점·해결 방안·한계
+
+TODO
+
+## 8. 팀원 및 역할
+
+TODO

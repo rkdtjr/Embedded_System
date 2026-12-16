@@ -1,7 +1,17 @@
 # build output
-servo_mg996r/rpi/servo
+shadowless_ctrl
 *.o
 
 # python
+.venv/
 venv/
 __pycache__/
+*.pyc
+*.egg-info/
+.ruff_cache/
+
+# data, checkpoints, and outputs
+data/
+results/
+runs/
+*.task

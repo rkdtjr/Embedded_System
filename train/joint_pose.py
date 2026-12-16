@@ -8,8 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from training.pose_data import AmodalHandCropDataset
-from training.spatial_fpn import SpatialFPN
+from train.pose_data import AmodalHandCropDataset
+from train.spatial_fpn import SpatialFPN
 
 OUTPUTS = ["simcc_x", "simcc_y", "vis_logits", "world_xyz_m", "relative_z"]
 

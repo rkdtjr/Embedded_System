@@ -13,10 +13,10 @@ from shadowless_ai.backends.base import HandDetection
 from shadowless_ai.backends.twostage_backend import TwoStageAmodalBackend, _reliable_palm_angle_rad
 from shadowless_ai.geometry import estimate_target
 from shadowless_ai.observation import radial_thumb_axis_camera
-from training.joint_index import DTYPE, relative
-from training.joint_pose import JointDataset, JointPose, objective
-from training.pose_data import AmodalSimCCLoss, IMAGENET_MEAN, IMAGENET_STD, camera_edge
-from training.train_joint import export
+from train.joint_index import DTYPE, relative
+from train.joint_pose import JointDataset, JointPose, objective
+from train.pose_data import AmodalSimCCLoss, IMAGENET_MEAN, IMAGENET_STD, camera_edge
+from train.train_joint import export
 
 
 class TestJointPose(unittest.TestCase):

@@ -5,10 +5,20 @@ requires-python = ">=3.11,<3.13"
 dependencies = [
     "numpy",
     "opencv-python-headless",
+    "onnxruntime",
+    "ultralytics",
     "mediapipe",
-    "scipy",
-    "matplotlib",
-    "tqdm",
+    "ai-edge-litert",
+]
+
+[project.optional-dependencies]
+train = [
+    "torch",
+    "timm",
+]
+dev = [
+    "ruff",
+    "pyright",
 ]
 
 [build-system]
@@ -17,6 +27,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["shadowless_ai*"]
 
 [tool.ruff]
 line-length = 120
@@ -31,6 +42,6 @@ pythonVersion = "3.11"
 venvPath = "."
 venv = ".venv"
 extraPaths = ["src", "."]
-include = ["src", "training", "benchmarks", "tests"]
+include = ["src", "train", "tests"]
 typeCheckingMode = "standard"
 reportMissingModuleSource = false

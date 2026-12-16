@@ -10,8 +10,8 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from training.joint_pose import JointPose, JointDataset, OUTPUTS, objective
-from training.pose_data import IMAGENET_MEAN, IMAGENET_STD, AmodalSimCCLoss, decode_simcc, seed_worker
+from train.joint_pose import JointPose, JointDataset, OUTPUTS, objective
+from train.pose_data import IMAGENET_MEAN, IMAGENET_STD, AmodalSimCCLoss, decode_simcc, seed_worker
 
 
 def export(model, path):

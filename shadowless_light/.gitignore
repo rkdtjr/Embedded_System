@@ -1,9 +1,0 @@
-.venv/
-__pycache__/
-*.pyc
-data/
-results/
-runs/
-*.task
-shadowless_ctrl
-*.egg-info/

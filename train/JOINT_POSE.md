@@ -15,21 +15,21 @@ export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 인덱스는 이미 생성되어 있다. 데이터가 바뀌면 새 경로에 다시 만든다.
 
 ```bash
-.venv/bin/python "$D/training/joint_index.py" "$D/index"
+.venv/bin/python train/joint_index.py "$D/index"
 ```
 
 단기 성능 측정은 가중치를 저장하지 않는다. 모델과 표본을 같은 시드로 초기화한다.
 
 ```bash
 for mode in fast baseline; do
-  .venv/bin/python -u "$D/training/train_joint.py" --index "$D/index" --profile --mode "$mode" --seed 73 --warmup 25 --steps 225
+  .venv/bin/python -u train/train_joint.py --index "$D/index" --profile --mode "$mode" --seed 73 --warmup 25 --steps 225
 done
 ```
 
 본 학습은 별도 명령으로 실행한다. 출력 디렉터리가 이미 있으면 중지한다.
 
 ```bash
-.venv/bin/python -u "$D/training/train_joint.py" --index "$D/index" --out "$D/model" --mode fast --epochs 60
+.venv/bin/python -u train/train_joint.py --index "$D/index" --out "$D/model" --mode fast --epochs 60
 ```
 
 ## 데이터와 출력
