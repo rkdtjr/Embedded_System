@@ -21,16 +21,15 @@ GRIPS = Path(__file__).with_name('hint_grips.txt')
 
 
 def model(name):
-    opts = ['--conf', '0.30', '--track-mode', 'always']
+    opts = ['--det-conf', '0.30', '--pose-conf', '0.30']
     if name == 'MP':
-        opts += ['--backend', 'mediapipe', '--model-path', 'data/models/hand_landmarker.task']
+        opts += ['--pose', 'data/models/hand_landmarker.task']
     else:
-        opts += ['--model-path', str(DETECTOR), '--imgsz', '256', '--yolo-threads', '2', '--pose-threads', '2']
+        opts += ['--detector', str(DETECTOR), '--det-imgsz', '256', '--det-threads', '2', '--pose-threads', '2']
         if name == 'Hybrid':
-            opts += ['--mp-hybrid']
+            opts += ['--pose', 'data/models/hand_landmarks_detector.tflite']
         else:
-            opts += ['--backend', 'twostage', '--align', '--smooth-rotation',
-                     '--pose-model', str(POSE.get(name, name))]
+            opts += ['--pose', str(POSE.get(name, name)), '--align', '--smooth-rotation']
     return build_backend(parse_args(opts))
 
 
@@ -115,7 +114,7 @@ def cases(z):
 
 
 def track(name, backend, frames):
-    tracker = HybridTargetTracker(track_mode='always')
+    tracker = HybridTargetTracker()
     rotated = name not in ('MP', 'Hybrid')
     post = PostProcessor() if not rotated or backend.has_joint_depth else None
     tracker.smooth_kpts_enabled = post is None

@@ -51,30 +51,6 @@ class OneEuroFilter:
         return x_hat
 
 
-class OneEuroFilter2D:
-    def __init__(
-        self,
-        min_cutoff: float = 1.2,
-        beta: float = 0.04,
-        d_cutoff: float = 1.0,
-    ) -> None:
-        self._fx = OneEuroFilter(min_cutoff=min_cutoff, beta=beta, d_cutoff=d_cutoff)
-        self._fy = OneEuroFilter(min_cutoff=min_cutoff, beta=beta, d_cutoff=d_cutoff)
-
-    def reset(self) -> None:
-        self._fx.reset()
-        self._fy.reset()
-
-    def filter(self, pt: np.ndarray, t_sec: float) -> np.ndarray:
-        return np.array(
-            [
-                self._fx.filter(float(pt[0]), t_sec),
-                self._fy.filter(float(pt[1]), t_sec),
-            ],
-            dtype=np.float32,
-        )
-
-
 class OneEuroFilterArray:
     """Vectorized One Euro Filter for arbitrary numpy arrays (e.g., (21, 2) landmarks, (4,) bbox)."""
 

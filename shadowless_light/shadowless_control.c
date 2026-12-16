@@ -2,7 +2,7 @@
  * shadowless_control.c
  *
  * Pure C implementation of 4-axis hardware v7 kinematics, wrist aiming IK,
- * global J1/J2 base pose optimization, and image-space palm/axis lighting control.
+ * global J1/J2 base pose optimization, and image-space lighting control.
  */
 #include "shadowless_control.h"
 
@@ -17,9 +17,9 @@
 static const double DEG_TO_RAD = M_PI / 180.0;
 static const double RAD_TO_DEG = 180.0 / M_PI;
 
-/* Hardware v7 mechanical and optical constants (matching hardware_constants.py) */
-static const double SHOULDER_HEIGHT_M  = 0.280;
-static const double FRONT_LINK_M       = 0.230;
+/* Hardware v7 mechanical and optical constants */
+static const double SHOULDER_HEIGHT_M   = 0.280;
+static const double FRONT_LINK_M        = 0.230;
 static const double EMITTER_OFFSET_M[3] = { 0.0, -0.010, -0.020 };
 static const double CAMERA_OFFSET_M[3]  = { 0.0,  0.010, -0.020 };
 static const double CAMERA_FOVY_DEG     = 41.0;
@@ -28,13 +28,12 @@ static const double SPEED_LIMIT_DEG_S   = 45.0;
 static const double JOINT_LO_DEG[SL_NUM_JOINTS] = { -90.0, -30.0, -60.0, -60.0 };
 static const double JOINT_HI_DEG[SL_NUM_JOINTS] = {  90.0,  45.0,  60.0,  60.0 };
 
-/* ImageController constants (matching image_control.py) */
+/* Controller constants */
 static const double MIN_ELEVATION_RAD   = 35.0 * (M_PI / 180.0);
 static const double BASE_RATE_DEG_S     = 25.0;
 static const double BASE_GAIN           = 3.0;
 static const double NORMAL_TAU_S        = 0.2;
 static const double SIZE_EMA            = 0.3;
-static const int    HAND_CONFIRM_FRAMES = 3;
 static const double AIM_GAIN_DEG_S      = 60.0;
 static const double AIM_START           = 0.05;
 static const double AIM_STOP            = 0.02;
@@ -111,7 +110,6 @@ SlControllerConfig sl_default_config(void) {
     cfg.tolerance_mm = 20.0;
     cfg.speed_deg_s = SPEED_LIMIT_DEG_S;
     cfg.camera_yaw_deg = 180.0;
-    cfg.light_axis_mode = SL_AXIS_RADIAL_THUMB;
     return cfg;
 }
 
@@ -355,155 +353,6 @@ bool sl_plan_base_pose(const double q_now_deg[SL_NUM_JOINTS], const double work[
     return true;
 }
 
-/* Leading eigenvector of a 3x3 symmetric matrix via Jacobi rotations. */
-static bool principal_axis_3x3(const double cov[9], double out_dir[3], double *out_spread) {
-    double A[3][3] = {
-        { cov[0], cov[1], cov[2] },
-        { cov[3], cov[4], cov[5] },
-        { cov[6], cov[7], cov[8] }
-    };
-    double V[3][3] = {
-        { 1.0, 0.0, 0.0 },
-        { 0.0, 1.0, 0.0 },
-        { 0.0, 0.0, 1.0 }
-    };
-    for (int iter = 0; iter < 30; iter++) {
-        int p = 0, q = 1;
-        double max_off = fabs(A[0][1]);
-        if (fabs(A[0][2]) > max_off) { p = 0; q = 2; max_off = fabs(A[0][2]); }
-        if (fabs(A[1][2]) > max_off) { p = 1; q = 2; max_off = fabs(A[1][2]); }
-        if (max_off < 1e-15) break;
-        double diff = A[q][q] - A[p][p];
-        double t;
-        if (fabs(A[p][q]) < fabs(diff) * 1e-30) {
-            t = A[p][q] / diff;
-        } else {
-            double phi = diff / (2.0 * A[p][q]);
-            t = 1.0 / (fabs(phi) + sqrt(phi * phi + 1.0));
-            if (phi < 0.0) t = -t;
-        }
-        double c = 1.0 / sqrt(1.0 + t * t);
-        double s = t * c;
-        double tau = s / (1.0 + c);
-        double apq = A[p][q];
-        A[p][q] = A[q][p] = 0.0;
-        A[p][p] -= t * apq;
-        A[q][q] += t * apq;
-        for (int r = 0; r < 3; r++) {
-            if (r != p && r != q) {
-                double arp = A[r][p], arq = A[r][q];
-                A[r][p] = A[p][r] = arp - s * (arq + tau * arp);
-                A[r][q] = A[q][r] = arq + s * (arp - tau * arq);
-            }
-        }
-        for (int r = 0; r < 3; r++) {
-            double vrp = V[r][p], vrq = V[r][q];
-            V[r][p] = vrp - s * (vrq + tau * vrp);
-            V[r][q] = vrq + s * (vrp - tau * vrq);
-        }
-    }
-    int best = 0;
-    if (A[1][1] > A[best][best]) best = 1;
-    if (A[2][2] > A[best][best]) best = 2;
-    double eig = A[best][best];
-    if (!isfinite(eig) || eig <= 0.0) return false;
-    *out_spread = sqrt(eig);
-    out_dir[0] = V[0][best];
-    out_dir[1] = V[1][best];
-    out_dir[2] = V[2][best];
-    return true;
-}
-
-/* Reconstruct world light axis from 2D pixels projected onto the horizontal work plane. */
-static bool plane_axis_world(const SlObservation *obs, SlLightAxisMode mode,
-                             const SlKinematics *fk, const double work[3],
-                             double focal, double out_axis[3]) {
-    if (mode == SL_AXIS_NORMAL) return false;
-    /* plane_uv indices: 0->j5, 1->j9, 2->j13, 3->j17, 4->j2 */
-    double jpts[5][3];
-    int count = (mode == SL_AXIS_RADIAL_THUMB) ? 5 : 4;
-    for (int idx = 0; idx < count; idx++) {
-        if (mode != SL_AXIS_RADIAL_THUMB && idx != 0 && idx != 3) continue;
-        double u = obs->plane_uv[idx][0];
-        double v = obs->plane_uv[idx][1];
-        double cam_ray[3] = { (u - obs->width * 0.5) / focal, (v - obs->height * 0.5) / focal, 1.0 };
-        double ray[3];
-        mat3_mul_vec(fk->R_world_cam, cam_ray, ray);
-        if (ray[2] > -0.2 * vec3_norm(ray)) return false;
-        double scale = (work[2] - fk->p_camera[2]) / ray[2];
-        jpts[idx][0] = fk->p_camera[0] + ray[0] * scale;
-        jpts[idx][1] = fk->p_camera[1] + ray[1] * scale;
-        jpts[idx][2] = fk->p_camera[2] + ray[2] * scale;
-    }
-
-    double parts[2][3];
-    int n_parts = 0;
-    if (mode == SL_AXIS_RADIAL_THUMB) {
-        double centre[3] = { 0.0, 0.0, 0.0 };
-        for (int k = 0; k < 4; k++) {
-            centre[0] += jpts[k][0] * 0.25;
-            centre[1] += jpts[k][1] * 0.25;
-            centre[2] += jpts[k][2] * 0.25;
-        }
-        double cov[9] = { 0 };
-        for (int k = 0; k < 4; k++) {
-            double d[3] = { jpts[k][0] - centre[0], jpts[k][1] - centre[1], jpts[k][2] - centre[2] };
-            for (int r = 0; r < 3; r++)
-                for (int c = 0; c < 3; c++)
-                    cov[r * 3 + c] += d[r] * d[c];
-        }
-        double line[3], spread = 0.0;
-        if (!principal_axis_3x3(cov, line, &spread) || spread < 1e-6) return false;
-        double idx_minus_little[3] = {
-            jpts[0][0] - jpts[3][0],
-            jpts[0][1] - jpts[3][1],
-            jpts[0][2] - jpts[3][2]
-        };
-        if (vec3_dot(line, idx_minus_little) < 0.0) {
-            line[0] = -line[0]; line[1] = -line[1]; line[2] = -line[2];
-        }
-        double rel17[3] = { jpts[3][0] - centre[0], jpts[3][1] - centre[1], jpts[3][2] - centre[2] };
-        double proj = vec3_dot(rel17, line);
-        double foot[3] = {
-            centre[0] + proj * line[0],
-            centre[1] + proj * line[1],
-            centre[2] + proj * line[2]
-        };
-        parts[0][0] = line[0]; parts[0][1] = line[1]; parts[0][2] = line[2];
-        parts[1][0] = jpts[4][0] - foot[0];
-        parts[1][1] = jpts[4][1] - foot[1];
-        parts[1][2] = jpts[4][2] - foot[2];
-        n_parts = 2;
-    } else {
-        parts[0][0] = jpts[0][0] - jpts[3][0];
-        parts[0][1] = jpts[0][1] - jpts[3][1];
-        parts[0][2] = jpts[0][2] - jpts[3][2];
-        n_parts = 1;
-    }
-
-    double span[3] = { 0.0, 0.0, 0.0 };
-    for (int p = 0; p < n_parts; p++) {
-        double len = vec3_norm(parts[p]);
-        if (!isfinite(len) || len < 1e-6) return false;
-        span[0] += parts[p][0] / len;
-        span[1] += parts[p][1] / len;
-        span[2] += parts[p][2] / len;
-    }
-    double norm = vec3_norm(span);
-    if (norm < 1e-6) return false;
-    double sign = (mode == SL_AXIS_ULNAR) ? -1.0 : 1.0;
-    out_axis[0] = sign * span[0] / norm;
-    out_axis[1] = sign * span[1] / norm;
-    out_axis[2] = sign * span[2] / norm;
-    return true;
-}
-
-static void reset_axis(SlController *ctrl) {
-    ctrl->has_axis_world = false;
-    ctrl->hand = SL_HAND_NONE;
-    ctrl->hand_frames = 0;
-}
-
 static void reset_distance(SlController *ctrl) {
     ctrl->has_size = false;
     ctrl->has_distance_time = false;
@@ -512,7 +361,7 @@ static void reset_distance(SlController *ctrl) {
 }
 
 void sl_controller_reset(SlController *ctrl) {
-    reset_axis(ctrl);
+    ctrl->has_axis_world = false;
     ctrl->has_goal_q = false;
     ctrl->moving = false;
     ctrl->aim_on[0] = ctrl->aim_on[1] = false;
@@ -586,25 +435,14 @@ static bool filtered_distance(SlController *ctrl, bool has_raw, double raw, doub
 }
 
 static bool light_axis_world_step(SlController *ctrl, const SlObservation *obs,
-                                  const SlKinematics *fk, const double work[3],
-                                  double focal, double dt, double out_world[3]) {
-    bool needs_hand = (ctrl->cfg.light_axis_mode == SL_AXIS_NORMAL);
-    if (needs_hand && obs->hand != ctrl->hand) {
-        reset_axis(ctrl);
-        ctrl->hand = obs->hand;
-    }
-    ctrl->hand_frames += 1;
-
+                                  const SlKinematics *fk, double dt, double out_world[3]) {
+    if (!obs->has_axis_cam)
+        return false;
     double axis_world[3];
-    bool ok = false;
-    if (obs->axis_type == SL_OBS_AXIS_CAM3D) {
-        mat3_mul_vec(fk->R_world_cam, obs->axis_cam, axis_world);
-        ok = isfinite(axis_world[0]) && isfinite(axis_world[1]) && isfinite(axis_world[2])
-             && vec3_norm(axis_world) > 1e-6;
-    } else if (obs->axis_type == SL_OBS_AXIS_PLANE2D) {
-        ok = plane_axis_world(obs, ctrl->cfg.light_axis_mode, fk, work, focal, axis_world);
-    }
-    if (!ok) return false;
+    mat3_mul_vec(fk->R_world_cam, obs->axis_cam, axis_world);
+    if (!isfinite(axis_world[0]) || !isfinite(axis_world[1]) || !isfinite(axis_world[2])
+        || vec3_norm(axis_world) <= 1e-6)
+        return false;
 
     if (!ctrl->has_axis_world) {
         memcpy(ctrl->axis_world, axis_world, sizeof(axis_world));
@@ -622,8 +460,6 @@ static bool light_axis_world_step(SlController *ctrl, const SlObservation *obs,
         ctrl->axis_world[1] = mixed[1] / n;
         ctrl->axis_world[2] = mixed[2] / n;
     }
-    if (needs_hand && ctrl->hand_frames < HAND_CONFIRM_FRAMES)
-        return false;
     memcpy(out_world, ctrl->axis_world, sizeof(ctrl->axis_world));
     return true;
 }
@@ -777,7 +613,7 @@ bool sl_controller_step(SlController *ctrl, const SlObservation *obs, double now
     ctrl->has_work = true;
 
     double axis_world[3], goal_world[3];
-    bool has_axis = light_axis_world_step(ctrl, obs, &fk, work, focal, dt, axis_world);
+    bool has_axis = light_axis_world_step(ctrl, obs, &fk, dt, axis_world);
     if (ctrl->has_axis_world) {
         mat3_t_mul_vec(fk.R_world_cam, ctrl->axis_world, ctrl->light_axis);
         ctrl->has_light_axis = true;

@@ -123,12 +123,12 @@ class TestJointPose(unittest.TestCase):
         conf = np.ones(21, dtype=np.float32)
         conf[[4, 8]] = 0.1
         det = HandDetection(np.array([80, 80, 120, 120], np.float32), .9, pts, conf)
-        est = estimate_target(det, prev_pinching=False, track_mode="always")
+        est = estimate_target(det)
         self.assertEqual(est.mode, "fallback")
         np.testing.assert_allclose(est.target_xy, [100.0, 100.0], atol=1e-4)
 
         held_det = HandDetection(np.array([80, 80, 120, 120], np.float32), .9, pts, np.ones(21, np.float32), hold=True)
-        out = HybridTargetTracker(track_mode="always").update(np.zeros((10, 10, 3), np.uint8), [held_det], 0.0)
+        out = HybridTargetTracker().update(np.zeros((10, 10, 3), np.uint8), [held_det], 0.0)
         self.assertEqual(out.state, "HOLD")
         self.assertFalse(out.valid)
         self.assertTrue(out.detection.hold)

@@ -3,13 +3,10 @@
  *
  * Dynamic Shadowless Light - 4-axis C motor control daemon (Raspberry Pi 5, hardware v7)
  *
- *  [Python AI] --unix DGRAM--> [shadowless_ctrl (C)] --USB UART--> [Pico] --PWM--> 4 servos
+ *  [Python AI] --unix DGRAM (O,...)--> [shadowless_ctrl (C)] --USB UART--> [Pico] --PWM--> 4 servos
  *
- * Accepts either:
- *   O,seq,ts_ms,valid,tx,ty,w,h,raw_dist_mm,cropped,hand_id,axis_type[,ax,ay,az | 10 plane u,v]
- *     -> runs full 4-axis kinematics, wrist IK, global J1/J2 planner, and safety guards in C.
- *   J,seq,ts_ms,valid,j1,j2,j3,j4
- *     -> fallback direct 4-axis logical joint targets (deg).
+ * Packet format:
+ *   O,seq,ts_ms,valid,tx,ty,w,h,raw_dist_mm,cropped,has_axis[,ax,ay,az]\n
  *
  * Build:
  *   gcc -O2 -Wall -o shadowless_ctrl shadowless_ctrl.c shadowless_control.c -lwiringPi -lpthread -lm
@@ -38,7 +35,7 @@
 #define SERIAL_DEV       "/dev/ttyACM0"
 #define SERIAL_BAUD      115200
 
-#define CONTROL_HZ       50
+#define WATCHDOG_HZ      50
 #define DATA_TIMEOUT_MS  300
 
 enum {
@@ -64,24 +61,15 @@ static const double JOINT_SIGN      [NUM_JOINTS] = {  1.0, -1.0,  1.0,  1.0 };
 #define LED_TRACKING     255
 #define LED_IDLE         80
 
-typedef enum {
-    CMD_NONE = 0,
-    CMD_JOINTS_4AXIS,
-    CMD_OBSERVATION
-} CmdMode;
-
 typedef struct {
     int           has_data;
-    CmdMode       mode;
     long          seq;
     long          capture_ms;
-    int           valid;
-    double        target_deg[NUM_JOINTS];
     SlObservation obs;
     double        recv_time;
-} ControlPacket;
+} ObservationPacket;
 
-static ControlPacket      g_pkt;
+static ObservationPacket  g_pkt;
 static unsigned long      g_pkt_gen = 0;
 static pthread_mutex_t    g_pkt_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t     g_pkt_cond;
@@ -105,43 +93,30 @@ static void on_signal(int sig) {
     g_running = 0;
 }
 
-static bool parse_observation_line(const char *buf, ControlPacket *d) {
-    int valid_i = 0, cropped_i = 0, hand_i = 0, axis_type_i = 0;
+static bool parse_observation_line(const char *buf, ObservationPacket *d) {
+    int valid_i = 0, cropped_i = 0, has_axis_i = 0;
     double raw_dist = 0.0;
     int consumed = 0;
-    int n = sscanf(buf, "O,%ld,%ld,%d,%lf,%lf,%d,%d,%lf,%d,%d,%d%n",
+    int n = sscanf(buf, "O,%ld,%ld,%d,%lf,%lf,%d,%d,%lf,%d,%d%n",
                    &d->seq, &d->capture_ms, &valid_i,
                    &d->obs.target_x, &d->obs.target_y,
                    &d->obs.width, &d->obs.height,
-                   &raw_dist, &cropped_i, &hand_i, &axis_type_i, &consumed);
-    if (n != 11)
+                   &raw_dist, &cropped_i, &has_axis_i, &consumed);
+    if (n != 10)
         return false;
 
-    d->valid = valid_i;
     d->obs.valid = (valid_i != 0);
     d->obs.has_distance = (raw_dist > 0.0 && isfinite(raw_dist));
     d->obs.raw_distance_mm = raw_dist;
     d->obs.palm_cropped = (cropped_i != 0);
-    d->obs.hand = (hand_i == 1) ? SL_HAND_RIGHT : (hand_i == 2 ? SL_HAND_LEFT : SL_HAND_NONE);
-    d->obs.axis_type = SL_OBS_AXIS_NONE;
+    d->obs.has_axis_cam = false;
 
-    const char *rest = buf + consumed;
-    if (axis_type_i == SL_OBS_AXIS_CAM3D) {
-        if (sscanf(rest, ",%lf,%lf,%lf",
+    if (has_axis_i != 0) {
+        if (sscanf(buf + consumed, ",%lf,%lf,%lf",
                    &d->obs.axis_cam[0], &d->obs.axis_cam[1], &d->obs.axis_cam[2]) != 3)
             return false;
-        d->obs.axis_type = SL_OBS_AXIS_CAM3D;
-    } else if (axis_type_i == SL_OBS_AXIS_PLANE2D) {
-        if (sscanf(rest, ",%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf",
-                   &d->obs.plane_uv[0][0], &d->obs.plane_uv[0][1],
-                   &d->obs.plane_uv[1][0], &d->obs.plane_uv[1][1],
-                   &d->obs.plane_uv[2][0], &d->obs.plane_uv[2][1],
-                   &d->obs.plane_uv[3][0], &d->obs.plane_uv[3][1],
-                   &d->obs.plane_uv[4][0], &d->obs.plane_uv[4][1]) != 10)
-            return false;
-        d->obs.axis_type = SL_OBS_AXIS_PLANE2D;
+        d->obs.has_axis_cam = true;
     }
-    d->mode = CMD_OBSERVATION;
     return true;
 }
 
@@ -176,7 +151,7 @@ static void *recv_thread(void *arg) {
 
     printf("[recv] listening on %s\n", SOCKET_PATH);
 
-    char buf[512];
+    char buf[256];
 
     while (g_running) {
         ssize_t n = recv(fd, buf, sizeof(buf) - 1, 0);
@@ -185,22 +160,10 @@ static void *recv_thread(void *arg) {
 
         buf[n] = '\0';
 
-        ControlPacket d;
+        ObservationPacket d;
         memset(&d, 0, sizeof(d));
-
-        if (buf[0] == 'O' && buf[1] == ',') {
-            if (!parse_observation_line(buf, &d))
-                continue;
-        } else if (buf[0] == 'J' && buf[1] == ',') {
-            if (sscanf(buf, "J,%ld,%ld,%d,%lf,%lf,%lf,%lf",
-                       &d.seq, &d.capture_ms, &d.valid,
-                       &d.target_deg[0], &d.target_deg[1],
-                       &d.target_deg[2], &d.target_deg[3]) != 7)
-                continue;
-            d.mode = CMD_JOINTS_4AXIS;
-        } else {
+        if (!parse_observation_line(buf, &d))
             continue;
-        }
 
         d.has_data  = 1;
         d.recv_time = now_sec();
@@ -257,8 +220,7 @@ static void *control_thread(void *arg) {
     send_led(LED_IDLE);
 
     int last_led = LED_IDLE;
-    const double dt = 1.0 / CONTROL_HZ;
-    const double max_step = g_ctrl_cfg.speed_deg_s * dt;
+    const double dt = 1.0 / WATCHDOG_HZ;
     double last_print = 0.0;
     long last_obs_seq = -1;
     unsigned long last_gen = 0;
@@ -273,7 +235,7 @@ static void *control_thread(void *arg) {
             deadline.tv_sec++;
         }
 
-        ControlPacket p;
+        ObservationPacket p;
         pthread_mutex_lock(&g_pkt_lock);
         if (g_running && g_pkt_gen == last_gen) {
             /* Wake immediately on new packet; fall back to 50Hz ticks for watchdog/ride-out. */
@@ -288,24 +250,12 @@ static void *control_thread(void *arg) {
 
         double now = now_sec();
         int fresh = p.has_data && ((now - p.recv_time) * 1000.0 < DATA_TIMEOUT_MS);
-        int tracking = 0;
 
-        if (p.mode == CMD_OBSERVATION) {
-            if (!fresh) {
-                obs_active = sl_controller_step(&ctrl, NULL, now, logical_deg);
-            } else if (p.seq != last_obs_seq) {
-                last_obs_seq = p.seq;
-                obs_active = sl_controller_step(&ctrl, p.obs.valid ? &p.obs : NULL, now, logical_deg);
-            }
-            tracking = obs_active ? 1 : 0;
-        } else if (fresh && p.valid && p.mode == CMD_JOINTS_4AXIS) {
-            tracking = 1;
-            for (int i = 0; i < NUM_JOINTS; i++) {
-                double goal = clampd(p.target_deg[i], MIN_LOGICAL_DEG[i], MAX_LOGICAL_DEG[i]);
-                double diff = clampd(goal - logical_deg[i], -max_step, max_step);
-                logical_deg[i] += diff;
-                ctrl.angles[i] = logical_deg[i];
-            }
+        if (!fresh) {
+            obs_active = sl_controller_step(&ctrl, NULL, now, logical_deg);
+        } else if (p.seq != last_obs_seq) {
+            last_obs_seq = p.seq;
+            obs_active = sl_controller_step(&ctrl, p.obs.valid ? &p.obs : NULL, now, logical_deg);
         }
 
         for (int i = 0; i < NUM_JOINTS; i++)
@@ -313,18 +263,17 @@ static void *control_thread(void *arg) {
 
         send_logical_angles(logical_deg);
 
-        int led = tracking ? LED_TRACKING : LED_IDLE;
+        int led = obs_active ? LED_TRACKING : LED_IDLE;
         if (led != last_led) {
             send_led(led);
             last_led = led;
         }
 
         if (now - last_print > 0.5) {
-            const char *tag = !tracking ? "HOLD" : (p.mode == CMD_OBSERVATION ? "C-4AX" : "J-4AX");
-            printf("[ctrl] %-6s ", tag);
+            printf("[ctrl] %-6s ", obs_active ? "TRACK" : "HOLD");
             for (int i = 0; i < NUM_JOINTS; i++)
                 printf("%s=%+5.1f ", JOINT_NAME[i], logical_deg[i]);
-            if (p.mode == CMD_OBSERVATION && ctrl.has_distance_mm)
+            if (ctrl.has_distance_mm)
                 printf("d=%.0fmm ", ctrl.distance_mm);
             printf("\n");
             fflush(stdout);
@@ -340,13 +289,6 @@ static void *control_thread(void *arg) {
     return NULL;
 }
 
-static SlLightAxisMode parse_axis_mode(const char *s) {
-    if (strcmp(s, "normal") == 0) return SL_AXIS_NORMAL;
-    if (strcmp(s, "radial") == 0) return SL_AXIS_RADIAL;
-    if (strcmp(s, "ulnar") == 0)  return SL_AXIS_ULNAR;
-    return SL_AXIS_RADIAL_THUMB;
-}
-
 int main(int argc, char **argv) {
     const char *dev = SERIAL_DEV;
     g_ctrl_cfg = sl_default_config();
@@ -360,8 +302,6 @@ int main(int argc, char **argv) {
             g_ctrl_cfg.speed_deg_s = clampd(atof(argv[++i]), 1.0, MAX_SPEED_DEG_S);
         } else if (strcmp(argv[i], "--camera-yaw-deg") == 0 && i + 1 < argc) {
             g_ctrl_cfg.camera_yaw_deg = atof(argv[++i]);
-        } else if (strcmp(argv[i], "--light-axis") == 0 && i + 1 < argc) {
-            g_ctrl_cfg.light_axis_mode = parse_axis_mode(argv[++i]);
         } else if (argv[i][0] != '-') {
             dev = argv[i];
         }

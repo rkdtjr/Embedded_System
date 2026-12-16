@@ -4,15 +4,16 @@
 [shadowless_ai.run (Python, AI)] --unix socket--> [shadowless_ctrl (C, wiringPi)] --USB 시리얼--> [Pico] --PWM--> 서보 4개
 ```
 
-## 화면 기반 추적
+## 화면 기반 추적 및 2단계 모델 선택
 
-`shadowless_ai.run`은 엄지·검지로 계산한 화면상 작업점을 추적하고 손바닥의 픽셀 크기로 팔 높이를 조절한다. 기본 목표는 336mm, 허용 편차는 ±20mm다. 손의 크기에 따라 실제 간격이 달라진다. 3D 관절이 있으면 손바닥 기울기로 줄어든 길이를 보정한다. `--hand-scale`로 손 크기를 보정할 수 있다. 손바닥 크기(거리의 역수)는 프레임마다 0.3 가중치의 지수 이동 평균(EMA)으로 평활하고, 0.5초 넘게 추정하지 못하면 현재 거리를 목표로 보고 높이를 유지한다. 목표보다 가까웠던 손이 0.3초 안에 0.55배 아래로 작아지면 가까이서 손가락만 잡은 것으로 보고, 크기가 돌아오거나 2초가 지날 때까지 다가가지 않는다(물러나는 것은 허용, HUD `shrink-lock`). 손목과 손가락 뿌리 5점 중 화면 안이 4점보다 적으면 손바닥이 잘린 것으로 보고 손을 목표보다 최소 e^0.15배(약 1.16배) 크게 본 거리로 물러난다(HUD `cropped`).
+`shadowless_ai.run`은 1단계 검출기(`--detector`)와 2단계 자세 모델(`--pose`)을 각각 지정해 조합한다.
+- 단독 MediaPipe: `--pose data/models/hand_landmarker.task` (`--detector` 생략)
+- YOLO + MediaPipe: `--detector <yolo_ncnn> --pose data/models/hand_landmarks_detector.tflite`
+- YOLO + ONNX(SimCC / Joint-3D): `--detector <yolo_ncnn> --pose <model.onnx> --align --smooth-rotation`
 
-기존 2단계 실행 인자에 `--mp-hybrid`를 추가하면 YOLO로 손 영역과 회전을 정하고 MediaPipe로 관절을 구한다. `--conf 0.30`과 `--mp-presence-conf 0.30`이 이 옵션의 기본값이다. 손을 놓쳐도 0.4초 동안 마지막 계획 자세로 계속 움직이고, 그 뒤에 HOLD한다. MediaPipe에는 `ai-edge-litert`와 `--landmark-model`로 지정한 손 랜드마크 모델이 필요하다. 기본 경로는 `data/models/hand_landmarks_detector.tflite`이며 `.task`도 지원한다.
+Python 비전 런타임은 작업점, 손바닥 기반 광학 거리, 손바닥 잘림 여부, 3D `radial-thumb` 조명축을 계산해 Unix 소켓(`O,...`)으로 C 제어 데몬(`shadowless_ctrl`)에 보낸다. 4축 순기구학·손목 조준 IK·5°→1° 전역 J1/J2 계획·거리 EMA·`shrink-lock`·0.4초 이탈 유지·50Hz 워치독은 모두 C(`shadowless_control.c` + `shadowless_ctrl.c`)에서 수행한다.
 
-화면에 표시되는 청록색 화살표는 광원을 둘 손 축의 화면 투영이다. 축은 `--light-axis`로 고른다. `radial-thumb`(기본)은 엄지를 뺀 네 손가락 뿌리(검지·중지·약지·새끼)를 최소제곱으로 지나는 직선 방향(새끼→검지)과, 새끼 뿌리를 그 직선에 사영한 점에서 엄지 뿌리(MCP)로 가는 방향을 단위 벡터로 반반 합친 방향이다. `normal`은 손목과 검지·소지 뿌리에서 구한 손바닥 법선이며 좌우 손 판정이 3프레임 연속 같아야 쓴다. `radial`은 새끼 뿌리에서 검지 뿌리로 가는 벡터, `ulnar`는 그 반대다. 3D 관절이 없는 자세 모델에서는 관절의 화면 광선을 작업점 높이의 수평면과 만나게 해서 축을 구하며 법선 모드는 쓸 수 없다.
-
-`mediapipe`·`hybrid` 및 5출력 3D `twostage` 백엔드는 검출 뒤에 `postproc.py`를 거친다. 첫째, 이미지 깊이를 포함한 3D 뼈 길이 비율이 평소 값과 로그 중앙값으로 0.45 넘게 다르면 버린다(좋은 프레임 10개로 익힌 뒤부터; 완전 이탈 시 기준을 초기화한다). 둘째, 5프레임까지 놓치면 직전 값을 이어 붙이고 HUD에 `HOLD`를 띄운다. 셋째, 2D·3D 관절에 One Euro 필터(1.5Hz, β 0.06)를 건다. `--no-postproc`로 전체를 끄거나 `--no-filter`/`[f]`로 평활만 끌 수 있다.
+3D 모델(MediaPipe, 5출력 Joint-3D)은 `postproc.py`에서 3D 뼈 길이 게이트(10프레임 학습 후 로그 중앙값 0.45 초과 시 드롭, 완전 이탈 시 기준 초기화), 5프레임 hold, 2D·3D One Euro 평활을 거친다. `--no-postproc`로 전체를 끄거나 `--no-filter`/`[f]`로 평활만 끌 수 있다.
 
 ## 1. 배선
 
@@ -58,9 +59,9 @@ gcc -O2 -Wall -o shadowless_ctrl shadowless_ctrl.c shadowless_control.c -lwiring
 
 ```bash
 # 터미널 1 (Arduino IDE 시리얼 모니터는 닫아 둘 것)
-./shadowless_ctrl                 # Pico 포트가 다르면 ./shadowless_ctrl /dev/ttyACM1
+./shadowless_ctrl --target-dist-mm 336 --max-speed-deg-s 45 --camera-yaw-deg 180
 # 터미널 2
-PYTHONPATH=src .venv/bin/python -m shadowless_ai.run --backend twostage --model-path <yolo_ncnn> --pose-model <pose.onnx> --align --smooth-rotation
+PYTHONPATH=src .venv/bin/python -m shadowless_ai.run --detector <yolo_ncnn> --pose <pose.onnx> --align --smooth-rotation
 ```
 
 핀치하면 `[ctrl] TRACK ...`, 손을 떼면 `HOLD`(현재 자세 유지). Ctrl+C로 종료하면 초기 자세로 돌아갑니다.

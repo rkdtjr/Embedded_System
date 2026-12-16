@@ -2,7 +2,7 @@
  * shadowless_control.h
  *
  * 4-axis hardware v7 kinematics, analytical wrist aiming IK, global J1/J2
- * base pose planner, and image-space palm/axis lighting controller in C.
+ * base pose planner, and image-space lighting controller in C.
  */
 #ifndef SHADOWLESS_CONTROL_H
 #define SHADOWLESS_CONTROL_H
@@ -15,25 +15,6 @@ extern "C" {
 
 #define SL_NUM_JOINTS      4
 #define SL_RECENT_CAP      128
-
-typedef enum {
-    SL_AXIS_NORMAL       = 0,
-    SL_AXIS_RADIAL       = 1,
-    SL_AXIS_ULNAR        = 2,
-    SL_AXIS_RADIAL_THUMB = 3
-} SlLightAxisMode;
-
-typedef enum {
-    SL_HAND_NONE  = 0,
-    SL_HAND_RIGHT = 1,
-    SL_HAND_LEFT  = 2
-} SlHandedness;
-
-typedef enum {
-    SL_OBS_AXIS_NONE    = 0,
-    SL_OBS_AXIS_CAM3D   = 1,
-    SL_OBS_AXIS_PLANE2D = 2
-} SlObsAxisType;
 
 typedef struct {
     double q_rad[SL_NUM_JOINTS];
@@ -65,11 +46,8 @@ typedef struct {
     bool   has_distance;
     double raw_distance_mm;
     bool   palm_cropped;
-    SlHandedness hand;
-    SlObsAxisType axis_type;
+    bool   has_axis_cam;
     double axis_cam[3];
-    /* For SL_OBS_AXIS_PLANE2D: pixels of joints (5, 9, 13, 17, 2) as (u, v) pairs. */
-    double plane_uv[5][2];
 } SlObservation;
 
 typedef struct {
@@ -77,7 +55,6 @@ typedef struct {
     double tolerance_mm;
     double speed_deg_s;
     double camera_yaw_deg;
-    SlLightAxisMode light_axis_mode;
 } SlControllerConfig;
 
 typedef struct {
@@ -113,8 +90,6 @@ typedef struct {
 
     bool   has_axis_world;
     double axis_world[3];
-    SlHandedness hand;
-    int    hand_frames;
 
     bool   has_size;
     double inv_dist;
