@@ -19,7 +19,7 @@ pip install -r requirements.txt
 python fetch_models.py            # 팀 릴리즈 모델 받기 (약 38MB, models/release/)
 ```
 
-**기본 추적기는 팀 릴리즈 [`webcam-hand-tracking-v1.0`](https://github.com/rkdtjr/Embedded_System/releases/tag/webcam-hand-tracking-v1.0) 모델이다** (`--tracker fpn`, `yolo_fpn.py`).
+**기본 추적기는 `roi`(MediaPipe 랜드마크로 따라가기, 손바닥 검출 건너뛰기)다.** 팀 릴리즈 [`webcam-hand-tracking-v1.0`](https://github.com/rkdtjr/Embedded_System/releases/tag/webcam-hand-tracking-v1.0) 모델은 `--tracker fpn`(`yolo_fpn.py`)으로 쓴다. 실물 6차 시험에서 이 모델로 조준점이 화면 밖으로 나가며 헤드가 한계까지 간 일이 있어 기본에서 뺐다(원인 확인 중).
 YOLO11n-pose 256(NCNN)으로 손을 찾고, 손목 -> 중지 뿌리가 위를 향하게 돌려 자른 192 영상에서 FPN SimCC(ONNX)가 21점을 낸다.
 YunJJ의 `shadowless_light` 코드와 같은 계산이지만 검출기를 `ncnn` 패키지로 바로 돌려 PyTorch가 필요 없다. 손은 하나만 쓴다(직전 손과 가장 가까운 손).
 출력 다듬기(`postproc.py`)는 그대로 쓴다. 이 모델은 깊이(z)를 내지 않아서 3D 뼈 길이 검사만 건너뛴다.
@@ -40,7 +40,7 @@ python run_camera.py --source 0 --show --mirror --no-send    # PC 웹캠으로 �
 python run_camera.py                                         # Pi: Pi 카메라 -> C 제어기로 전송
 ```
 
-화면 키: `1` MediaPipe, `2` 검출 건너뛰기, `3` 6점 모델만, `4` MediaPipe + 6점 넘겨받기, `5` 팀 릴리즈 모델(기본), `p` 손 있음 기준 바꾸기, `q` 종료.
+화면 키: `1` MediaPipe, `2` 검출 건너뛰기(기본), `3` 6점 모델만, `4` MediaPipe + 6점 넘겨받기, `5` 팀 릴리즈 모델, `p` 손 있음 기준 바꾸기, `q` 종료.
 화면 위 글자에 `hold`가 뜨면 직전 값으로 메우는 중이고, `coarse`가 뜨면 6점 모델의 대략값이다.
 
 ## 동작 원리
@@ -109,7 +109,7 @@ MediaPipe가 손 전체를 보고 찾은 프레임을 기준으로 잰 차이다
 |---|---|
 | `run_camera.py` | 카메라 → 추적 → 다듬기 → C로 전송. 화면 보기, 녹화(`--record`) |
 | `hand_tracker.py` | 추적기 (MediaPipe 그대로 / 검출 건너뛰기 / 6점 모델 / 넘겨받기) |
-| `yolo_fpn.py`, `fetch_models.py` | 팀 릴리즈 모델 추적기(기본), 모델 받기 |
+| `yolo_fpn.py`, `fetch_models.py` | 팀 릴리즈 모델 추적기(`--tracker fpn`), 모델 받기 |
 | `kp6_model.py` | 6점 모델 실행 (ONNX) |
 | `postproc.py`, `smoothing.py` | 출력 다듬기, One Euro 필터 |
 | `record_set.py` | 안내 화면을 따라 시험 영상 8개 녹화 |

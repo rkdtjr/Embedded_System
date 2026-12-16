@@ -1,6 +1,7 @@
 """카메라 -> 손 추적 -> 출력 다듬기 -> C 제어기로 전송. 추적기를 골라서 쓴다.
 
-    python run_camera.py                              # 기본: 팀 릴리즈 모델(fpn) + 출력 다듬기, Pi 카메라 -> C
+    python run_camera.py                              # 기본: MediaPipe 랜드마크로 따라가기(roi) + 출력 다듬기, Pi 카메라 -> C
+    python run_camera.py --tracker fpn                # 팀 릴리즈 모델 (YOLO NCNN + FPN SimCC)
     python run_camera.py --tracker hybrid             # MediaPipe 랜드마크 + 6점 모델 넘겨받기
     python run_camera.py --source 0 --show --mirror --no-send   # PC 웹캠으로 화면만 보기
     python run_camera.py --tracker mediapipe          # MediaPipe 그대로 (비교용)
@@ -78,7 +79,7 @@ def draw(bgr, hands, info):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tracker", choices=["mediapipe", "roi", "kp6", "hybrid", "fpn"], default="fpn",
+    ap.add_argument("--tracker", choices=["mediapipe", "roi", "kp6", "hybrid", "fpn"], default="roi",
                     help="hybrid: 평소 roi(MediaPipe 랜드마크), 놓치면 같은 프레임에서 kp6가 넘겨받음")
     ap.add_argument("--fallback-presence", type=float, default=0.3)
     ap.add_argument("--model", default="models/hand_landmarker.task")
