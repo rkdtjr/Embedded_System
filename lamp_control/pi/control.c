@@ -306,6 +306,7 @@ static void cover_done(LampCtrl *c, int64_t t)
 {
     c->cv_st = 0;  c->cv_hits = 0;  c->cv_cool_ms = t + 1000;
     c->cv_hold = 1;  c->cv_hold_y = c->yaw_eff_t;  c->cv_hold_p = c->pit_eff_t;   /* 이 자리에 머묾 */
+    c->cv_hold_j = c->cv_best_j;
 }
 
 /* camera_dir(+1: 화면 오른쪽으로)만큼 mag도 옮길 때의 yaw_pref 변화.
@@ -353,7 +354,10 @@ static void cover_update(LampCtrl *c, const HandFeat *ft, int64_t t)
     if (c->cv_st == 0) cover_side(c, ft, t);
     switch (c->cv_st) {
     case 0: {
-        c->cv_hits = ft->cover > p->cover_on ? c->cv_hits + 1 : 0;
+        /* 머무는 중이면 그 자리에서 찾은 덮임보다 확실히(0.10) 더 덮일 때만 다시 찾는다.
+         * 많이 덮여서 완전히 풀 수 없는 경우 같은 자리에서 계속 다시 찾으며 움직이지 않게. */
+        double on = c->cv_hold ? fmax(p->cover_on, c->cv_hold_j + 0.10) : p->cover_on;
+        c->cv_hits = ft->cover > on ? c->cv_hits + 1 : 0;
         if (c->cv_hits < p->cover_frames || t < c->cv_cool_ms) break;
         double d = fabs(c->cdx_f) > 0.05 ? -sgn(c->cdx_f) : (c->cv_dir != 0 ? c->cv_dir : 1.0);
         c->cv_dir = d;

@@ -665,6 +665,7 @@ static CovRes cover_run(double side_param, double side_true, double b0)
 static void test_light_cover(void)
 {
     CovRes a = cover_run(1, 1, 0.1), b = cover_run(1, -1, 0.1), m = cover_run(1, 1, -0.1), w = cover_run(-1, 1, -0.1);
+    CovRes x = cover_run(1, 0, 0.0);   /* 옮겨도 안 풀리는 덮임 (시차 없음) */
     printf("  cover: right guess %.2f->%.2f base %+.0f (%d moves) | wrong guess %.2f->%.2f base %+.0f sign %+.0f (%d) |"
            " other side %.2f->%.2f base %+.0f (%d) | other side wrong guess %.2f->%.2f (%d)\n",
            a.c0, a.c1, a.P, a.moves, b.c0, b.c1, b.P, b.sign, b.moves, m.c0, m.c1, m.P, m.moves, w.c0, w.c1, w.moves);
@@ -674,6 +675,8 @@ static void test_light_cover(void)
     CHECK(a.moves <= 2 && m.moves <= 2, "right guess: one or two moves (%d %d)", a.moves, m.moves);
     CHECK(fabs(a.P) >= 10, "moves visibly (base %+.0f)", a.P);
     CHECK(b.moves <= 4 && w.moves <= 4, "wrong guess: settles (%d %d)", b.moves, w.moves);
+    printf("  cover that cannot be cleared: %.2f->%.2f, %d moves in 40 s\n", x.c0, x.c1, x.moves);
+    CHECK(x.c0 > 0.2 && x.moves <= 4, "heavy cover that cannot be cleared: tries, then stays (%d moves)", x.moves);
 }
 
 /* 기본 자리: 작업 지점 쪽에서 비춤. 덮이지 않으면 그 자리에 머물고 흔들리지 않는다. 손을 좌우로 뒤집으면 반대쪽. */
