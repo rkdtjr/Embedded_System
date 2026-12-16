@@ -1,6 +1,8 @@
 import socket
 from collections.abc import Sequence
 
+import numpy as np
+
 
 class ControlSocketSender:
     """Non-blocking Unix DGRAM sender for vision observations to shadowless_ctrl (C)."""
@@ -15,12 +17,12 @@ class ControlSocketSender:
         self,
         *,
         valid: bool,
-        target_xy: Sequence[float] | None,
+        target_xy: Sequence[float] | np.ndarray | None,
         width: int,
         height: int,
         raw_distance_mm: float | None,
         palm_cropped: bool,
-        axis_cam: Sequence[float] | None,
+        axis_cam: Sequence[float] | np.ndarray | None,
         timestamp_ms: int,
     ) -> None:
         self._seq += 1

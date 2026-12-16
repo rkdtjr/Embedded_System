@@ -29,13 +29,13 @@ def build(out):
     for split in ("val", "train"):
         index = []
         seen = set()
-        def add(root, stem, spatial=None):
-            img = root/"images"/split/(stem+".jpg")
+        def add(root, stem, spatial=None, *, _split=split, _index=index, _seen=seen):
+            img = root/"images"/_split/(stem+".jpg")
             if not img.exists():
                 img = img.with_suffix(".png")
             if not img.exists() or len(bytes(img)) > 192:
                 raise ValueError(str(img))
-            for line in (root/"labels"/split/(stem+".txt")).read_text().splitlines():
+            for line in (root/"labels"/_split/(stem+".txt")).read_text().splitlines():
                 values = np.fromstring(line, sep=" ", dtype=np.float32)
                 if not len(values):
                     continue
@@ -44,8 +44,8 @@ def build(out):
                     continue
                 center, half = values[1:3], values[3:5]/2
                 box = np.concatenate((center-half, center+half))
-                index.append((bytes(img), box, pts, np.nan if spatial is None else spatial))
-                seen.add(stem)
+                _index.append((bytes(img), box, pts, np.nan if spatial is None else spatial))
+                _seen.add(stem)
 
         for label in sorted((base/"labels"/split).glob("*.txt")):
             stem = label.stem

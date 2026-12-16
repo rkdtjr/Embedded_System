@@ -1,5 +1,7 @@
 """Aligned SimCC with 21 joint tokens, metric XYZ and image-plane depth."""
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -41,24 +43,25 @@ class JointPose(SpatialFPN):
                 pos[:, :, :3]*.1, pos[:, :, 3]*.5)
 
 
-class PoseRows:
+class PoseRows(Sequence[tuple[Path, np.ndarray, np.ndarray]]):
     def __init__(self, filename):
         self.data = np.load(filename, mmap_mode='r', allow_pickle=False)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.data)
 
-    def __getitem__(self, i):
+    def __getitem__(self, i: Any) -> Any:
         r = self.data[i]
         return Path(r['path'].decode()), r['box'], r['points']
 
 
 class JointDataset(AmodalHandCropDataset):
     def __init__(self, index, train, fast):
-        super().__init__(PoseRows(index), align=True, augment=train, uint8_hwc=fast)
+        self.rows = PoseRows(index)
+        super().__init__(self.rows, align=True, augment=train, uint8_hwc=fast)
 
     def with_crop_targets(self, sample, idx, rotation, flipped, side):
-        target = self.items.data[idx]['spatial'].copy()
+        target = self.rows.data[idx]['spatial'].copy()
         target[:, :2] = target[:, :2] @ rotation.T
         if flipped:
             target[:, 0] *= -1

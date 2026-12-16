@@ -16,7 +16,7 @@ from training.pose_data import IMAGENET_MEAN, IMAGENET_STD, AmodalSimCCLoss, dec
 
 def export(model, path):
     model.cpu().eval()
-    torch.onnx.export(model, torch.zeros(1, 3, 192, 192), str(path), input_names=['image'],
+    torch.onnx.export(model, (torch.zeros(1, 3, 192, 192),), str(path), input_names=['image'],
                       output_names=OUTPUTS, opset_version=17, dynamo=False)
 
 
@@ -85,7 +85,7 @@ def run(args, mode):
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.epochs, eta_min=1e-5)
     scaler = torch.amp.GradScaler('cuda', enabled=prepare.dtype == torch.float16, init_scale=1024.)
     print('start',mode,'params',sum(p.numel() for p in model.parameters()),
-          'data',len(train.dataset),len(val.dataset),'steps',len(train),flush=True)
+          'data',len(train.dataset),len(val.dataset),'steps',len(train),flush=True)  # type: ignore[arg-type]
     best = -1.
     best_mm = math.inf
     torch.cuda.reset_peak_memory_stats()
@@ -94,8 +94,12 @@ def run(args, mode):
         total = torch.zeros((),device='cuda')
         begin = now()
         previous = begin
-        wait_time = 0.
-        for i, batch in enumerate(train,1):
+        measure = begin
+        elapsed = 0.0
+        wait_time = 0.0
+        steps_run = 0
+        for i, batch in enumerate(train, 1):
+            steps_run = i
             if args.profile:
                 wait_time += time.perf_counter() - previous
             x, xy, flags, spatial = prepare(batch)
@@ -122,8 +126,8 @@ def run(args, mode):
                 previous = time.perf_counter()
             elif i == 1 or i%250 == 0:
                 print(epoch,i,'loss',total.item()/i,'s',now()-begin,flush=True)
-        elapsed_train = now()-begin
-        mean_loss = total.item()/i
+        elapsed_train = now() - begin
+        mean_loss = total.item() / max(1, steps_run)
         if not math.isfinite(mean_loss):
             raise ValueError('nonfinite loss')
         tick = now()

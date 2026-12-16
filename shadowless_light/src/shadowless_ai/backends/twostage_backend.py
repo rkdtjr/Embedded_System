@@ -1,6 +1,7 @@
 import math
 from pathlib import Path
 import time
+from typing import cast
 
 from shadowless_ai.filters import OneEuroFilter
 
@@ -148,7 +149,7 @@ class TwoStageAmodalBackend(HandDetectorBackend):
             borderValue=(0, 0, 0),
         )
         x = ((crop.astype(np.float32) / 255.0 - IMAGENET_MEAN) / IMAGENET_STD).transpose(2, 0, 1)[None]
-        outputs = self._pose_sess.run(None, {self._inp_name: x})
+        outputs = cast(list[np.ndarray], self._pose_sess.run(None, {self._inp_name: x}))
         simcc_x, simcc_y, vis_logits = outputs[:3]
         nx = (_softmax(simcc_x[0]) * self._bins).sum(axis=-1)
         ny = (_softmax(simcc_y[0]) * self._bins).sum(axis=-1)
@@ -156,17 +157,19 @@ class TwoStageAmodalBackend(HandDetectorBackend):
         vis = _sigmoid(vis_logits[0]).astype(np.float32)
         inv = cv2.invertAffineTransform(M)
         kpts_px = (xy * self._pose_imgsz) @ inv[:, :2].T + inv[:, 2]
-        world = depth = None
+        world: np.ndarray | None = None
+        depth: np.ndarray | None = None
         if self.has_joint_depth:
             # Metric vectors rotate back to camera axes without translation or scaling.
-            world = outputs[3][0].copy()
-            world[:, :2] = world[:, :2] @ (inv[:, :2] * scale).T
+            w = outputs[3][0].copy()
+            w[:, :2] = w[:, :2] @ (inv[:, :2] * scale).T
+            world = w
             depth = outputs[4][0] * side
         return kpts_px, vis, world, depth
 
-    def detect(self, image_rgb: np.ndarray) -> list[HandDetection]:
+    def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]:
         timestamp = time.monotonic()
-        dets = self._detector.detect(image_rgb)
+        dets = self._detector.detect(frame_rgb)
         if not dets:
             self._rotation.reset()
             self._theta = None
@@ -182,9 +185,13 @@ class TwoStageAmodalBackend(HandDetectorBackend):
                     timestamp,
                 )
             kpts_px, kpts_conf, world, depth = self._pose(
-                image_rgb, det.bbox_xyxy, det.landmarks_px, det.landmarks_conf, angle_deg=angle_deg
+                frame_rgb, det.bbox_xyxy, det.landmarks_px, det.landmarks_conf, angle_deg=angle_deg
             )
-            if self.has_joint_depth and not all(np.isfinite(a).all() for a in (kpts_px, kpts_conf, world, depth)):
+            if self.has_joint_depth and (
+                world is None
+                or depth is None
+                or not all(np.isfinite(a).all() for a in (kpts_px, kpts_conf, world, depth))
+            ):
                 continue
             results.append(
                 HandDetection(

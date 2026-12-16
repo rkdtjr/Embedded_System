@@ -72,6 +72,7 @@ def estimate_target(det: HandDetection) -> TargetEstimate:
 
     tips_confident = conf is None or (float(conf[4]) >= JOINT_MIN_CONF and float(conf[8]) >= JOINT_MIN_CONF)
     if not tips_confident:
+        assert conf is not None
         confident = pts[conf >= JOINT_MIN_CONF]
         if len(confident) > 0:
             fallback = confident.mean(axis=0).astype(np.float32)

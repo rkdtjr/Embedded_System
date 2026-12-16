@@ -1,6 +1,8 @@
 """Shared amodal hand crop dataset, SimCC loss, decoding, and worker seeding."""
+from collections.abc import Sequence
 from pathlib import Path
 import random
+from typing import Any
 
 import cv2
 import numpy as np
@@ -63,7 +65,7 @@ class AmodalHandCropDataset(Dataset):
 
     def __init__(
         self,
-        items: list[tuple[Path, np.ndarray, np.ndarray]],
+        items: Sequence[tuple[Path, np.ndarray, np.ndarray]],
         *,
         img_size: int = 192,
         augment: bool = True,
@@ -83,7 +85,7 @@ class AmodalHandCropDataset(Dataset):
     def __len__(self) -> int:
         return len(self.items)
 
-    def __getitem__(self, idx: int):
+    def __getitem__(self, idx: int) -> Any:
         img_path, bbox_n, kpts_n = self.items[idx]
         bgr = cv2.imread(str(img_path))
         if bgr is None:
@@ -195,7 +197,8 @@ class AmodalSimCCLoss(nn.Module):
 
     def _gaussian_1d(self, coords_1d: torch.Tensor) -> torch.Tensor:
         scaled = (coords_1d - AMODAL_MIN) / (AMODAL_MAX - AMODAL_MIN) * (self.num_bins - 1)
-        diff = self.bin_idx.view(1, 1, -1) - scaled.unsqueeze(-1)
+        bin_idx: torch.Tensor = self.bin_idx  # type: ignore[assignment]
+        diff = bin_idx.view(1, 1, -1) - scaled.unsqueeze(-1)
         g = torch.exp(-0.5 * (diff / self.sigma).pow(2))
         return g / (g.sum(dim=-1, keepdim=True) + 1e-8)
 

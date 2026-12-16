@@ -221,7 +221,7 @@ class AmodalPoseLoss(v8PoseLoss):
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         self._last_imgsz = (
             torch.tensor(preds["feats"][0].shape[2:], device=self.device, dtype=preds["kpts"].dtype)
-            * self.stride[0]
+            * self.stride[0]  # type: ignore[index]
         )
         return super().loss(preds, batch)
 
@@ -252,7 +252,7 @@ class AmodalPoseLoss(v8PoseLoss):
                     kpts_obj_loss = self.bce_pose(pred[..., 2], (gt_kpt_px[..., 2] >= 1.5).float())
                 return location, kpts_obj_loss
 
-            # Exponential decay weight based on normalized distance outside [0, 1] frame
+            assert self._last_imgsz is not None
             img_h, img_w = float(self._last_imgsz[0]), float(self._last_imgsz[1])
             nx = gt_kpt_px[..., 0] / img_w
             ny = gt_kpt_px[..., 1] / img_h
@@ -327,13 +327,14 @@ class AmodalPoseTrainer(PoseTrainer):
             verbose=verbose,
             tau=self.amodal_tau,
         )
-        model._smooth = self.smooth
+        model._smooth = self.smooth  # type: ignore[assignment]
         if weights:
             model.load(weights)
         return model
 
-    def build_dataset(self, img_path: str, mode: str = "train", batch: int | None = None) -> YOLODataset:
-        gs = max(int(self.model.stride.max() if self.model else 0), 32)
+    def build_dataset(self, img_path: str, mode: str = "train", batch: int | None = None) -> Any:
+        m: Any = self.model
+        gs = max(int(m.stride.max() if m else 0), 32)
         if mode == "train":
             return AmodalYOLODataset(
                 img_path=img_path,

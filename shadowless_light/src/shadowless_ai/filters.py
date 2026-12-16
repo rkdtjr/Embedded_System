@@ -79,7 +79,12 @@ class OneEuroFilterArray:
 
     def filter(self, x: np.ndarray, t_sec: float) -> np.ndarray:
         arr = np.asarray(x, dtype=np.float32)
-        if self._x_prev is None or self._t_prev is None or self._x_prev.shape != arr.shape:
+        if (
+            self._x_prev is None
+            or self._dx_prev is None
+            or self._t_prev is None
+            or self._x_prev.shape != arr.shape
+        ):
             self._x_prev = arr.copy()
             self._dx_prev = np.zeros_like(arr)
             self._t_prev = t_sec

@@ -1,6 +1,5 @@
 import threading
 import time
-from pathlib import Path
 from typing import Protocol
 
 import cv2
@@ -23,7 +22,7 @@ class OpenCVCameraSource:
         if not self._cap.isOpened():
             raise RuntimeError(f"Failed to open camera source: {source}")
         # Prefer MJPG to avoid uncompressed YUYV bandwidth truncation (e.g. over USB/usbip)
-        self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter.fourcc(*"MJPG"))
         self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
@@ -105,7 +104,7 @@ class PiCamera2Source:
         full_fov: bool = True,
         af_mode: str = "macro",
     ) -> None:
-        from picamera2 import Picamera2
+        from picamera2 import Picamera2  # type: ignore[import-not-found]
 
         self._swap_rb = swap_rb
         self._picam2 = Picamera2()
@@ -135,7 +134,7 @@ class PiCamera2Source:
         self._picam2.start()
         if af_mode in ("macro", "continuous"):
             try:
-                from libcamera import controls
+                from libcamera import controls  # type: ignore[import-not-found]
 
                 af_ctrl = {"AfMode": controls.AfModeEnum.Continuous}
                 if af_mode == "macro" and hasattr(controls, "AfRangeEnum"):

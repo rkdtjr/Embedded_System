@@ -1,3 +1,3 @@
-from shadowless_ai.backends import HandDetection, HandDetectorBackend, __getattr__
+from shadowless_ai.backends import HandDetection, HandDetectorBackend
 
-__all__ = ["HandDetection", "HandDetectorBackend", "MediaPipeHandBackend"]
+__all__ = ["HandDetection", "HandDetectorBackend"]

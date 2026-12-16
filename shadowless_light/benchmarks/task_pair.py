@@ -78,7 +78,9 @@ def cases(z):
         side = np.ptp(xy[known], axis=0).max()
         if partial and (not known.all() or side < 180):
             continue
-        im = cv2.imdecode(np.frombuffer(z.read(key[:-5]+'.jpg'), np.uint8), 1)
+        im = cv2.imdecode(np.frombuffer(z.read(key[:-5] + '.jpg'), np.uint8), 1)
+        if im is None:
+            raise ValueError(name)
         shape = np.array(im.shape[1::-1])
         center = (xy[known].max(0) + xy[known].min(0))/2
         start = window(center, min(1.8*side, shape[1], shape[0]*9/16), shape)
@@ -122,18 +124,22 @@ def track(name, backend, frames):
         if backend.rotation_filter:
             backend.toggle_rotation()
         backend.toggle_rotation()
+    clock = None
+    out = None
     with ExitStack() as stack:
         # Replay the same video clock for ROI rotation, independent of host CPU load.
         if rotated:
             clock = stack.enter_context(patch('shadowless_ai.backends.twostage_backend.time'))
         for i, frame in enumerate(frames):
             t = i/15.
-            if rotated:
+            if clock is not None:
                 clock.monotonic.return_value = t
             detections = backend.detect(frame)
             if post:
                 detections = post(detections, t)
             out = tracker.update(detections, t)
+    if out is None:
+        return None, None
     d = out.detection
     if not out.valid or d is None or d.hold or d.landmarks_px is None:
         return None, None

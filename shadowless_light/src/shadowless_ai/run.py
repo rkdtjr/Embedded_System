@@ -206,7 +206,9 @@ def main() -> None:
     backend = build_backend(args)
     camera = build_camera(args)
     if args.smooth_rotation:
-        backend.toggle_rotation()
+        toggle = getattr(backend, "toggle_rotation", None)
+        if callable(toggle):
+            toggle()
     tracker = HybridTargetTracker()
     postproc = None
     if _uses_3d_postproc(args, backend) and not args.no_postproc:
@@ -241,18 +243,20 @@ def main() -> None:
             out = tracker.update(detections, now)
 
             h, w = frame_rgb.shape[:2]
-            live = out.valid and not stale and out.target_xy is not None and out.detection is not None
+            det = out.detection
+            target = out.target_xy
+            live = out.valid and not stale and target is not None and det is not None
             raw_dist = None
             axis_cam = None
             cropped = False
-            if live:
+            if live and det is not None:
                 focal = h / (2.0 * math.tan(math.radians(CAMERA_FOVY_DEG) / 2.0))
-                raw_dist = palm_distance_mm(out.detection, focal, args.hand_scale)
-                cropped = palm_points_in_view(out.detection, w, h) < PALM_IN_VIEW_MIN
-                axis_cam = radial_thumb_axis_camera(out.detection)
+                raw_dist = palm_distance_mm(det, focal, args.hand_scale)
+                cropped = palm_points_in_view(det, w, h) < PALM_IN_VIEW_MIN
+                axis_cam = radial_thumb_axis_camera(det)
             sender.send_observation(
                 valid=live,
-                target_xy=out.target_xy if live else None,
+                target_xy=target if live else None,
                 width=w,
                 height=h,
                 raw_distance_mm=raw_dist,
@@ -287,8 +291,10 @@ def main() -> None:
                 key = cv2.waitKey(1) & 0xFF
                 if key == ord("q"):
                     break
-                if key == ord("r") and args.align and hasattr(backend, "toggle_rotation"):
-                    backend.toggle_rotation()
+                if key == ord("r") and args.align:
+                    toggle = getattr(backend, "toggle_rotation", None)
+                    if callable(toggle):
+                        toggle()
                 if key == ord("f"):
                     if postproc is not None:
                         postproc.smooth_enabled = not postproc.smooth_enabled

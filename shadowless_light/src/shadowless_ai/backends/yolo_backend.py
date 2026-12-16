@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from ultralytics import YOLO
@@ -56,29 +57,29 @@ class YOLOHandBackend:
     def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]:
         # Ultralytics expects BGR numpy arrays
         frame_bgr = frame_rgb[:, :, ::-1]
-        preds = self._model.predict(
+        preds: list[Any] = list(self._model.predict(
             frame_bgr,
             imgsz=self._imgsz,
             conf=self._conf,
             device=self._device,
             verbose=False,
-        )
+        ))
         if not preds:
             return []
 
-        res = preds[0]
+        res: Any = preds[0]
         if res.boxes is None or len(res.boxes) == 0:
             return []
 
-        boxes_xyxy = res.boxes.xyxy.cpu().numpy().astype(np.float32)
-        confs = res.boxes.conf.cpu().numpy().astype(np.float32)
+        boxes_xyxy = np.asarray(res.boxes.xyxy.cpu(), dtype=np.float32)
+        confs = np.asarray(res.boxes.conf.cpu(), dtype=np.float32)
         kpts_xy = (
-            res.keypoints.xy.cpu().numpy().astype(np.float32)
+            np.asarray(res.keypoints.xy.cpu(), dtype=np.float32)
             if res.keypoints is not None
             else None
         )
         kpts_conf = (
-            res.keypoints.conf.cpu().numpy().astype(np.float32)
+            np.asarray(res.keypoints.conf.cpu(), dtype=np.float32)
             if res.keypoints is not None and res.keypoints.conf is not None
             else None
         )

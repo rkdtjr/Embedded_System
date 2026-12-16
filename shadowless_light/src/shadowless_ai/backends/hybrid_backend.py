@@ -138,10 +138,10 @@ class HybridYOLOMediaPipeBackend(HandDetectorBackend):
             landmarks_z=(raw[:, 2] * np.linalg.norm(linear[:, 0])).astype(np.float32),
         )
 
-    def detect(self, image_rgb: np.ndarray) -> list[HandDetection]:
+    def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]:
         refined = []
-        for box in self._yolo.detect(image_rgb):
-            hand = self._run_landmarker(image_rgb, box)
+        for box in self._yolo.detect(frame_rgb):
+            hand = self._run_landmarker(frame_rgb, box)
             if hand is not None:
                 refined.append(hand)
         return refined

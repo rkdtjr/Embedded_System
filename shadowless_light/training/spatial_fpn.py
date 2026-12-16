@@ -1,3 +1,5 @@
+from typing import Any
+
 import timm
 from torch import nn
 from torch.nn import functional as F
@@ -16,7 +18,7 @@ class SpatialFPN(nn.Module):
         super().__init__()
         self.body = timm.create_model('mobilenetv4_conv_small.e2400_r224_in1k' if full else MED,
                                       pretrained=pretrained,features_only=True,out_indices=(-4,-3,-2,-1))
-        info = self.body.feature_info
+        info: Any = self.body.feature_info
         print(info.channels(),info.reduction(),flush=True)
         assert info.reduction() == [4,8,16,32]
         self.proj = nn.ModuleList(nn.Conv2d(c,64,1) for c in reversed(info.channels()))
@@ -36,7 +38,7 @@ class SpatialFPN(nn.Module):
             z = block(self.proj[i+1](feats[i+1])+F.interpolate(z,scale_factor=2,mode='nearest'))
         return self.maps(z), pooled
 
-    def forward(self,x):
+    def forward(self, x) -> tuple[Any, ...]:
         m, pooled = self.features(x)
         state = self.vis(pooled)
         pose = self.x(m.mean(2)), self.y(m.mean(3)), state[:, :21]

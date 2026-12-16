@@ -19,7 +19,8 @@ class HandDetection:
 
 
 class HandDetectorBackend(Protocol):
-    name: str
+    @property
+    def name(self) -> str: ...
 
     def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]: ...
 
