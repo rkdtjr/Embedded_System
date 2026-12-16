@@ -336,19 +336,19 @@ class TestCControl(unittest.TestCase):
         wpts[5], wpts[9], wpts[17] = [.035, -.09, 0.], [0., -.095, 0.], [-.035, -.09, 0.]
         det = HandDetection(np.array([50, 50, 250, 250], np.float32), .98,
                             (wpts[:, :2] * 1400 + [300, 230]).astype(np.float32),
-                            np.ones(21, np.float32), wpts, "right")
-        out = HybridTargetTracker().update(np.zeros((360, 640, 3), np.uint8), [det], 0.0)
+                            np.ones(21, np.float32), wpts)
+        out = HybridTargetTracker().update([det], 0.0)
         np.testing.assert_allclose(out.detection.world_landmarks, wpts)
 
         model = object.__new__(HybridYOLOMediaPipeBackend)
         model._yolo = Mock()
         model._yolo.detect.return_value = [det]
         model._presence_threshold = .3
-        model._inp_idx, model._kpts_idx, model._presence_idx, model._side_idx, model._metric_idx = range(5)
+        model._inp_idx, model._kpts_idx, model._presence_idx, model._metric_idx = 0, 1, 2, 4
         inv = np.array([[0., -2., 400.], [2., 0., 0.]], dtype=np.float32)
         model._compute_crop_affine = Mock(return_value=(cv2.invertAffineTransform(inv), inv))
         model._interp = Mock()
-        outputs = {1: np.full((21, 3), 112.), 2: np.array([.29]), 3: np.array([.95]), 4: wpts}
+        outputs = {1: np.full((21, 3), 112.), 2: np.array([.29]), 4: wpts}
         model._interp.get_tensor.side_effect = lambda idx: outputs[idx].copy()
         frame = np.zeros((360, 640, 3), np.uint8)
         self.assertEqual(model.detect(frame), [])

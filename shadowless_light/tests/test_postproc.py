@@ -8,7 +8,7 @@ from shadowless_ai.postproc import BONES, PostProcessor, bone_ratios
 
 def hand(scale=1., z=True):
     pts = np.random.default_rng(0).uniform(0, 100, (21, 3)) * scale
-    return HandDetection(np.zeros(4), .9, pts[:, :2].astype(np.float32), None, None, "right", "MP",
+    return HandDetection(np.zeros(4), .9, pts[:, :2].astype(np.float32), None, None, "MP",
                          pts[:, 2].astype(np.float32) if z else None)
 
 
@@ -18,7 +18,7 @@ def broken(det):
     rng = np.random.default_rng(1)
     pts += rng.uniform(-80, 80, pts.shape)
     z += rng.uniform(-80, 80, z.shape)
-    return HandDetection(det.bbox_xyxy, det.score, pts, None, None, "right", "MP", z)
+    return HandDetection(det.bbox_xyxy, det.score, pts, None, None, "MP", z)
 
 
 class PostProcessorTest(unittest.TestCase):

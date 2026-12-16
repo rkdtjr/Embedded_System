@@ -104,13 +104,11 @@ def build_backend(args: argparse.Namespace) -> HandDetectorBackend:
         if suffix != ".task":
             raise ValueError("Standalone pose without --detector requires a MediaPipe .task model")
         from shadowless_ai.backends.mediapipe_backend import MediaPipeHandBackend
-        pads = (0.0, 0.5, 1.0) if args.mp_pad else (0.0,)
         return MediaPipeHandBackend(
             pose,
-            name="mp_padded" if args.mp_pad else "mp",
+            name="mp",
             min_detection_confidence=args.det_conf,
             min_presence_confidence=args.pose_conf,
-            pad_ratios=pads,
         )
     if suffix in (".tflite", ".task"):
         from shadowless_ai.backends.hybrid_backend import HybridYOLOMediaPipeBackend
@@ -169,7 +167,6 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument("--align", action="store_true", help="Rotate ONNX pose crop along wrist->middle-MCP")
     parser.add_argument("--smooth-rotation", action="store_true", help="Smooth aligned ROI angle only")
-    parser.add_argument("--mp-pad", action="store_true", help="Multi-scale padding for standalone MediaPipe")
 
     parser.add_argument("--hand-scale", type=float, default=1.0)
     parser.add_argument("--no-filter", action="store_true", help="Start without One Euro smoothing")
@@ -241,7 +238,7 @@ def main() -> None:
                 detections = []
             if postproc is not None:
                 detections = postproc(detections, t_capture)
-            out = tracker.update(frame_rgb, detections, now)
+            out = tracker.update(detections, now)
 
             h, w = frame_rgb.shape[:2]
             live = out.valid and not stale and out.target_xy is not None and out.detection is not None

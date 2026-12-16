@@ -59,7 +59,6 @@ class HybridYOLOMediaPipeBackend(HandDetectorBackend):
         outs = self._interp.get_output_details()
         self._kpts_idx = outs[0]["index"]
         self._presence_idx = outs[1]["index"]
-        self._side_idx = outs[2]["index"]
         self._metric_idx = outs[3]["index"]
 
     @property
@@ -127,8 +126,6 @@ class HybridYOLOMediaPipeBackend(HandDetectorBackend):
         linear = M_inv[:, :2]
         metric[:, :2] = metric[:, :2] @ (linear / np.linalg.norm(linear[:, 0])).T
         pts = raw[:, :2] @ linear.T + M_inv[:, 2]
-        side = float(self._interp.get_tensor(self._side_idx).reshape(-1)[0])
-        hand = "right" if side >= .65 else "left" if side <= .35 else None
         h, w = image_rgb.shape[:2]
         in_frame = ((pts >= 0) & (pts < (w, h))).all(axis=1)
         return HandDetection(
@@ -137,7 +134,6 @@ class HybridYOLOMediaPipeBackend(HandDetectorBackend):
             landmarks_px=pts,
             landmarks_conf=np.where(in_frame, presence, .25).astype(np.float32),
             world_landmarks=metric,
-            handedness=hand,
             source_tag=f"MP-S2 (p={presence:.2f})",
             landmarks_z=(raw[:, 2] * np.linalg.norm(linear[:, 0])).astype(np.float32),
         )

@@ -16,33 +16,20 @@ class CameraSource(Protocol):
 
 
 class OpenCVCameraSource:
-    """Webcam or video file input returning RGB frames."""
+    """USB webcam input returning RGB frames."""
 
-    def __init__(
-        self,
-        source: int | str | Path = 0,
-        *,
-        width: int = 640,
-        height: int = 480,
-        loop_video: bool = True,
-    ) -> None:
-        self._is_file = isinstance(source, (str, Path))
-        self._loop_video = loop_video
-        self._cap = cv2.VideoCapture(str(source) if self._is_file else source)
+    def __init__(self, source: int = 0, *, width: int = 640, height: int = 480) -> None:
+        self._cap = cv2.VideoCapture(source)
         if not self._cap.isOpened():
-            raise RuntimeError(f"Failed to open camera/video source: {source}")
-        if not self._is_file:
-            # Prefer MJPG to avoid uncompressed YUYV bandwidth truncation (e.g. over USB/usbip)
-            self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-            self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
+            raise RuntimeError(f"Failed to open camera source: {source}")
+        # Prefer MJPG to avoid uncompressed YUYV bandwidth truncation (e.g. over USB/usbip)
+        self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
 
     def read(self) -> tuple[bool, np.ndarray | None]:
         ok, frame_bgr = self._cap.read()
-        if not ok and self._is_file and self._loop_video:
-            self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            ok, frame_bgr = self._cap.read()
         if not ok or frame_bgr is None:
             return False, None
         return True, cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)

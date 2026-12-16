@@ -133,7 +133,7 @@ def track(name, backend, frames):
             detections = backend.detect(frame)
             if post:
                 detections = post(detections, t)
-            out = tracker.update(frame, detections, t)
+            out = tracker.update(detections, t)
     d = out.detection
     if not out.valid or d is None or d.hold or d.landmarks_px is None:
         return None, None

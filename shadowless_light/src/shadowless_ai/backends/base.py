@@ -11,7 +11,6 @@ class HandDetection:
     landmarks_px: np.ndarray | None = None
     landmarks_conf: np.ndarray | None = None
     world_landmarks: np.ndarray | None = None
-    handedness: str | None = None
     source_tag: str = ""
     # Image-plane depth of each landmark in pixels (MediaPipe z scaled like x).
     landmarks_z: np.ndarray | None = None
