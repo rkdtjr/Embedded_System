@@ -119,6 +119,23 @@ static int hand_still(const LampCtrl *c)
 }
 
 /* 새 프레임: 조준 목표와 몸통 판단 값 갱신 */
+
+/* 평소에도 약간 옆에서 비추기 (side_default_deg > 0).
+ * 방향: 작업 지점(엄지·검지 끝)이 손바닥 중심의 어느 쪽에 있는지로 정한다. 손 몸통 반대쪽, 즉 작업 지점 쪽에서
+ * 비추면 손 그림자가 작업 지점에 지지 않는다 (가림 옆보기와 같은 규칙, 오른손/왼손 상관없음).
+ * 한 번 정하면 손을 놓칠 때까지 유지. 거리 맞추느라 옆보기를 양보한 동안(side_hold)은 쉰다. */
+static void side_default(LampCtrl *c, const HandFeat *ft)
+{
+    const LampParams *p = &c->p;
+    if (p->side_default_deg <= 0 || c->side_hold || c->yaw_pref != 0.0) return;
+    if (c->side_dir == 0) {
+        double d = ft->work_x - ft->center_x;
+        if (fabs(d) < 0.1 * ft->palm_px) return;             /* 아직 방향이 애매함 */
+        c->side_dir = sgn(d);
+    }
+    c->yaw_pref = -c->side_dir * p->yaw_sign * p->side_default_deg;
+}
+
 static void track_frame(LampCtrl *c, const HandFeat *ft)
 {
     const LampParams *p = &c->p;
@@ -247,7 +264,7 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
     int occluded = c->occ_f > p->occ_trigger || c->behind_f > p->behind_deg;
     if (occluded && still) c->occ_count++;
     else if (!still || (c->occ_f < p->occ_goal && c->behind_f < p->behind_deg * 0.6)) c->occ_count = 0;
-    if (c->occ_count >= p->occ_confirm && c->yaw_pref == 0.0 && !c->side_hold) {
+    if (c->occ_count >= p->occ_confirm && fabs(c->yaw_pref) < p->side_deg - 1e-6 && !c->side_hold) {
         double s = sgn(ft->work_x - ft->center_x);            /* 손이 왼쪽이면 +1: 카메라를 오른쪽으로 */
         if (s == 0) s = 1;
         if (p->side_release_deg > 0) {                         /* 방향은 이번 추적 동안 한 번만 정한다 */
@@ -264,9 +281,10 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
         if (fabs(c->j.vel[J_BASE]) > 1.0 || fabs(c->j.vel[J_ARM]) > 1.0) {
             c->side_yaw0 = c->yaw_eff_t;  c->side_pit0 = c->pit_eff_t;
         }
-        if (c->yaw_pref != 0.0 &&
+        if (fabs(c->yaw_pref) > p->side_default_deg + 1e-6 &&
             hypot(c->yaw_eff_t - c->side_yaw0, c->pit_eff_t - c->side_pit0) > p->side_release_deg)
             c->yaw_pref = 0.0;
+        side_default(c, ft);
         return;
     }
     /* 손이 한동안 움직이면 옆보기를 풀고 다시 판단.
@@ -274,7 +292,8 @@ static void track_frame(LampCtrl *c, const HandFeat *ft)
     int body_moving = fabs(c->j.vel[J_BASE]) > 1.0 || fabs(c->j.vel[J_ARM]) > 1.0;
     if (still) c->move_count = 0;
     else if (!body_moving) c->move_count++;
-    if (c->move_count >= p->still_frames) c->yaw_pref = 0.0;
+    if (c->move_count >= p->still_frames && fabs(c->yaw_pref) > p->side_default_deg + 1e-6) c->yaw_pref = 0.0;
+    side_default(c, ft);
 }
 
 /* 매 주기: 몸통 목표 적분, 헤드 목표 다시 계산 */

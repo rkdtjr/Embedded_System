@@ -395,6 +395,45 @@ static void test_approach_turn(void)
     CHECK(pal1 > 0.40, "with turn the lamp reaches the target size (%.2f)", pal1);
 }
 
+/* 평소 옆에서 비추기: 손을 가리지 않아도 side_default_deg만큼 옆으로, 방향은 손 모양으로.
+ * 손을 좌우로 뒤집은 모양이면 반대쪽, 가림이면 side_deg까지, 크게 옮기면 다시 기본값으로. */
+static double side_default_run(int mirror, int occluded_after_s, double *pref_end)
+{
+    LampParams p;
+    lamp_params_default(&p);
+    p.require_pinch = 0;  p.k_dist = 0;  p.side_deg = 40;  p.side_release_deg = 20;  p.side_default_deg = 20;
+    p.occ_trigger = 999;  p.behind_deg = 999;
+    LampCtrl c;
+    lamp_init(&c, &p, 0);
+    LampOutput o;
+    Hand hd;
+    VisionFrame f;
+    double pref_early = 0;
+    for (int k = 0; k < 50 * 12; k++) {
+        if (occluded_after_s && k == 50 * occluded_after_s) c.p.occ_trigger = -1;   /* 이때부터 늘 가려짐 */
+        if (k % 2 == 0) {
+            make_hand(&hd, 320, 400, 2.0f);
+            if (mirror) for (int i = 0; i < LAMP_NLM; i++) hd.p[i].x = 640 - hd.p[i].x;
+            frame_with(&f, k, k * 20, &hd);
+            lamp_on_frame(&c, &f, k * 20);
+        }
+        lamp_step(&c, k * 20, 0.02, &o);
+        if (k == 50 * 2) pref_early = c.yaw_pref;
+    }
+    *pref_end = c.yaw_pref;
+    return pref_early;
+}
+
+static void test_side_default(void)
+{
+    double end_a, end_b, end_c;
+    double a = side_default_run(0, 0, &end_a), b = side_default_run(1, 0, &end_b), cc = side_default_run(0, 4, &end_c);
+    printf("  side_default: hand %.0f/%.0f, mirrored hand %.0f/%.0f, occluded later %.0f -> %.0f\n", a, end_a, b, end_b, cc, end_c);
+    CHECK(fabs(a) == 20 && end_a == a, "default side view %.0f -> %.0f", a, end_a);
+    CHECK(b == -a && end_b == b, "mirrored hand -> other side (%.0f vs %.0f)", b, a);
+    CHECK(fabs(end_c) == 40 && end_c * a > 0, "occlusion raises it to side_deg on the same side (%.0f)", end_c);
+}
+
 static void test_params(void)
 {
     LampParams p;
@@ -417,6 +456,7 @@ int main(void)
     test_side_sticky();
     test_approach_relief();
     test_approach_turn();
+    test_side_default();
     test_params();
     printf("%d/%d checks passed\n", checks - fails, checks);
     return fails ? 1 : 0;

@@ -85,6 +85,7 @@ typedef struct {
     /* L3b 가림 */
     double work_r, finger_w, z_margin, occ_trigger, occ_goal, occ_confirm;
     double still_deg, still_frames, side_deg, behind_deg;
+    double side_default_deg;  /* >0: 평소에도 이 각도만큼 옆에서 비춤 (방향은 손 모양으로 자동). 가림이면 side_deg까지 */
 
     /* L3b 헤드 여유 */
     double yaw_db_deg, k_off, pit_relief_deg;

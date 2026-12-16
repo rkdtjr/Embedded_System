@@ -75,7 +75,7 @@ make test            # 단위 시험 (하드웨어 불필요)
 ./build/lamp_ctrl -d /dev/ttyACM0 -p params_real.txt -l log.csv
 ```
 
-- `params_real.txt`: 실물 스탠드 보정값(첫 실물 시험 로그에서 정함). 팔 방향(`arm_up_sign -1`), 팔이 카메라 기울기에 주는 영향(`mid_follow_sign -1`, `ka 0.9`), 서보 지연(`servo_lag_ms 100`, 오버슈트 방지), 팔 기구 끝 여유(`min1 40`), 가까이서 손이 갑자기 작게 잡힐 때 팔을 내리지 않기(`shrink_ratio 0.55`), 옆에서 보기를 크고 덜 풀리게(`side_deg 40`, `side_release_deg 20`), 손이 작다고 팔을 끝까지 숙이지 않기(`k_dist_in 25`, `approach_max_deg 30`, `approach_check_deg 10`, `approach_min_gain 1.05`), 그래도 안 커지면 받침을 손 쪽으로 돌리면서 계속 숙이기(`approach_turn 1`), 거리를 더 좁게 유지(`p_lo 0.44`, `p_hi 0.56`, `p_tol 0.03`, `dist_confirm 4`), 옆에서 보기를 더 쉽게(`behind_deg 15`, `occ_trigger 0.15`, `occ_confirm 6`). 속도 제한은 기본값. 시뮬레이션은 기본값을 쓴다.
+- `params_real.txt`: 실물 스탠드 보정값(첫 실물 시험 로그에서 정함). 팔 방향(`arm_up_sign -1`), 팔이 카메라 기울기에 주는 영향(`mid_follow_sign -1`, `ka 0.9`), 서보 지연(`servo_lag_ms 100`, 오버슈트 방지), 팔 기구 끝 여유(`min1 40`), 가까이서 손이 갑자기 작게 잡힐 때 팔을 내리지 않기(`shrink_ratio 0.55`), 옆에서 보기를 크고 덜 풀리게(`side_deg 40`, `side_release_deg 20`), 손이 작다고 팔을 끝까지 숙이지 않기(`k_dist_in 25`, `approach_max_deg 30`, `approach_check_deg 10`, `approach_min_gain 1.05`), 그래도 안 커지면 받침을 손 쪽으로 돌리면서 계속 숙이기(`approach_turn 1`), 벗어난 거리를 빨리 알아채기(`dist_confirm 4`), 옆에서 보기를 더 쉽게(`behind_deg 15`, `occ_trigger 0.15`, `occ_confirm 6`), 빠르게 뺀 손을 잘못 잡은 손으로 보는 잠금은 2초까지만(`shrink_lock_ms 2000`), 평소에도 약간 옆에서 비추기(`side_default_deg 20`, 방향은 손 모양으로 자동). 속도 제한은 기본값. 시뮬레이션은 기본값을 쓴다.
 
 - Pico 펌웨어는 YunJJ의 `shadowless_light/shadowless_pico/shadowless_pico.ino`를 그대로 쓴다(`S,`/`L,` 형식 같음).
 - `params.txt`: 한 줄에 `이름 값`. `#` 뒤는 주석. 이름은 `pi/params.c` 참고.
