@@ -17,15 +17,11 @@ TODO
 
 ## 2. 시스템 구성
 
-![램프 실물과 전원 · 서보모터 제어부](docs/images/lamp_hardware.jpg)
-
-왼쪽: 램프 실물 (헤드의 카메라 · LED, 관절 4개, Raspberry Pi 5). 오른쪽: 빨간 상자로 표시한 전원 · 서보모터 제어부 확대 (5 V 5 A 입력, Pico 2, 서보 배선).
-
 TODO
 
 ## 3. 온디바이스 AI 구현
 
-TODO
+mediapipe 및 각종 후처리
 
 ## 4. 멀티태스킹·동기화 구현
 
