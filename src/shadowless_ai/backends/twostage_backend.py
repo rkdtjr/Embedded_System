@@ -15,6 +15,13 @@ IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 ALIGN_MIN_CONF = 0.4
 ALIGN_MIN_SPAN_PX = 8.0
 ROTATION_EMA = 0.35
+TRACK_VIS_MIN = 0.45
+TRACK_MIN_JOINTS = 4
+TRACK_BOX_MARGIN = 0.08
+TRACK_MIN_SIDE_PX = 20.0
+TRACK_PALM_MIN_M = 0.025
+TRACK_PALM_MAX_M = 0.20
+DEFAULT_TRACK_INTERVAL = 6
 
 
 def _softmax(logits: np.ndarray, temperature: float = 0.25) -> np.ndarray:
@@ -49,8 +56,43 @@ def _reliable_palm_angle_rad(
 JOINT_3D_OUTPUTS = ["simcc_x", "simcc_y", "vis_logits", "world_xyz_m", "relative_z"]
 
 
+def _bbox_from_landmarks(
+    kpts_px: np.ndarray | None,
+    kpts_conf: np.ndarray | None,
+    width: int,
+    height: int,
+) -> np.ndarray | None:
+    if kpts_px is None or kpts_conf is None or len(kpts_px) < 21:
+        return None
+    if int((kpts_conf >= TRACK_VIS_MIN).sum()) < TRACK_MIN_JOINTS:
+        return None
+    if not np.isfinite(kpts_px).all():
+        return None
+    # Use all 21 clipped joints so self-occluded fist fingers do not shrink the ROI.
+    cx_pts = np.clip(kpts_px[:, 0], 0.0, float(width))
+    cy_pts = np.clip(kpts_px[:, 1], 0.0, float(height))
+    x1, y1 = float(cx_pts.min()), float(cy_pts.min())
+    x2, y2 = float(cx_pts.max()), float(cy_pts.max())
+    # Keypoints sit on bone centers; small margin matches YOLO's skin-tight box.
+    pad = max(x2 - x1, y2 - y1) * TRACK_BOX_MARGIN
+    x1 = max(0.0, min(float(width), x1 - pad))
+    y1 = max(0.0, min(float(height), y1 - pad))
+    x2 = max(0.0, min(float(width), x2 + pad))
+    y2 = max(0.0, min(float(height), y2 + pad))
+    bw, bh = x2 - x1, y2 - y1
+    side = max(bw, bh)
+    if bw < 4.0 or bh < 4.0 or side < TRACK_MIN_SIDE_PX or side > max(width, height) * 1.4:
+        return None
+    return np.array([x1, y1, x2, y2], dtype=np.float32)
+
+
+def _palm_scale_plausible(world: np.ndarray) -> bool:
+    palm_m = float(np.linalg.norm(world[[5, 9, 17]], axis=-1).mean())
+    return TRACK_PALM_MIN_M <= palm_m <= TRACK_PALM_MAX_M
+
+
 class TwoStageAmodalBackend(HandDetectorBackend):
-    """Straight-through 2-stage pipeline: YOLO Detector -> ONNX Joint-3D Pose."""
+    """2-stage pipeline: YOLO Detector -> ONNX Joint-3D Pose with optional ROI tracking."""
 
     def __init__(
         self,
@@ -63,12 +105,19 @@ class TwoStageAmodalBackend(HandDetectorBackend):
         conf: float = 0.25,
         align: bool = False,
         crop_scale: float = 1.50,
+        det_interval: int = 1,
         device: str = "cpu",
         pose_threads: int = 4,
         detector_threads: int | None = None,
     ) -> None:
+        if det_interval < 1:
+            raise ValueError(f"det_interval must be >= 1, got {det_interval}")
         self.rotation_filter = False
         self._theta: float | None = None
+        self._det_interval = det_interval
+        self._default_track_interval = det_interval if det_interval > 1 else DEFAULT_TRACK_INTERVAL
+        self._tracks: list[HandDetection] = []
+        self._track_age = 0
         self._name = name
         self._pose_imgsz = pose_imgsz
         self._align = align
@@ -95,11 +144,21 @@ class TwoStageAmodalBackend(HandDetectorBackend):
 
     @property
     def name(self) -> str:
-        return self._name + (" | rot ON [r]" if self.rotation_filter else "")
+        tags = ""
+        if self._det_interval > 1:
+            tags += f" | track(1/{self._det_interval}) [t]"
+        if self.rotation_filter:
+            tags += " | rot ON [r]"
+        return self._name + tags
 
     def toggle_rotation(self):
         self.rotation_filter = not self.rotation_filter
         self._theta = None
+
+    def toggle_tracking(self) -> None:
+        self._det_interval = 1 if self._det_interval > 1 else self._default_track_interval
+        self._tracks = []
+        self._track_age = 0
 
     def _smooth_angle_deg(self, angle_rad: float | None) -> float:
         if angle_rad is None:
@@ -151,36 +210,78 @@ class TwoStageAmodalBackend(HandDetectorBackend):
         depth = depth_out[0] * side
         return kpts_px, vis, world, depth
 
-    def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]:
-        dets = self._detector.detect(frame_rgb)
-        if not dets:
-            self._theta = None
-            return []
-        primary = max(dets, key=lambda d: d.score) if self.rotation_filter else None
-
+    def _pose_batch(
+        self,
+        frame_rgb: np.ndarray,
+        sources: list[HandDetection],
+        *,
+        source_tag: str,
+        validate_track: bool,
+    ) -> list[HandDetection]:
+        h, w = frame_rgb.shape[:2]
+        primary = max(sources, key=lambda d: d.score) if self.rotation_filter and sources else None
         results: list[HandDetection] = []
-        for det in dets:
+        for src in sources:
             angle_deg = None
-            if det is primary and self._align:
+            if src is primary and self._align:
                 angle_deg = self._smooth_angle_deg(
-                    _reliable_palm_angle_rad(det.landmarks_px, det.landmarks_conf),
+                    _reliable_palm_angle_rad(src.landmarks_px, src.landmarks_conf),
                 )
             kpts_px, kpts_conf, world, depth = self._pose(
-                frame_rgb, det.bbox_xyxy, det.landmarks_px, det.landmarks_conf, angle_deg=angle_deg
+                frame_rgb, src.bbox_xyxy, src.landmarks_px, src.landmarks_conf, angle_deg=angle_deg
             )
             if not all(np.isfinite(a).all() for a in (kpts_px, kpts_conf, world, depth)):
                 continue
+            bbox = src.bbox_xyxy
+            if validate_track:
+                tracked_box = _bbox_from_landmarks(kpts_px, kpts_conf, w, h)
+                if tracked_box is None or not _palm_scale_plausible(world):
+                    continue
+                bbox = tracked_box
             results.append(
                 HandDetection(
-                    bbox_xyxy=det.bbox_xyxy,
-                    score=det.score,
+                    bbox_xyxy=bbox,
+                    score=src.score,
                     landmarks_px=kpts_px,
                     landmarks_conf=kpts_conf,
                     world_landmarks=world,
                     landmarks_z=depth,
-                    source_tag="Joint-3D",
+                    source_tag=source_tag,
                 )
             )
+        return results
+
+    def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]:
+        if self._det_interval > 1 and self._tracks and self._track_age < self._det_interval - 1:
+            h, w = frame_rgb.shape[:2]
+            seeded: list[HandDetection] = []
+            for track in self._tracks:
+                roi = _bbox_from_landmarks(track.landmarks_px, track.landmarks_conf, w, h)
+                if roi is not None:
+                    seeded.append(
+                        HandDetection(
+                            bbox_xyxy=roi,
+                            score=track.score,
+                            landmarks_px=track.landmarks_px,
+                            landmarks_conf=track.landmarks_conf,
+                        )
+                    )
+            if seeded:
+                tracked = self._pose_batch(frame_rgb, seeded, source_tag="Joint-3D track", validate_track=True)
+                if tracked:
+                    self._tracks = tracked
+                    self._track_age += 1
+                    return tracked
+
+        dets = self._detector.detect(frame_rgb)
+        if not dets:
+            self._theta = None
+            self._tracks = []
+            self._track_age = 0
+            return []
+        results = self._pose_batch(frame_rgb, dets, source_tag="Joint-3D", validate_track=False)
+        self._tracks = results
+        self._track_age = 0
         return results
 
     def close(self) -> None:

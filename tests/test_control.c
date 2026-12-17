@@ -68,18 +68,40 @@ static void test_distance_guards_and_dropout(void) {
     double q[4];
     sl_controller_init(&ctrl, &cfg);
 
-    /* EMA on inverse distance (SIZE_EMA = 0.3) */
+    /* 5-tap median pre-filter feeds inverse-distance EMA (SIZE_EMA = 0.3) */
     SlObservation obs = make_obs(320, 180, 400.0, false, false, 0, 0, 0);
     sl_controller_step(&ctrl, &obs, 0.0, q);
     NEAR(ctrl.distance_mm, 400.0, 1e-9);
     obs.raw_distance_mm = 300.0;
     sl_controller_step(&ctrl, &obs, 0.1, q);
-    double expected = 1.0 / (1.0 / 400.0 + 0.3 * (1.0 / 300.0 - 1.0 / 400.0));
+    double expected = 1.0 / (1.0 / 400.0 + 0.3 * (1.0 / 350.0 - 1.0 / 400.0));
     NEAR(ctrl.distance_mm, expected, 1e-6);
 
-    /* Sudden shrink locks distance against lunging toward a close finger */
+    /* 1-2 frame scale spikes (too large or too small) are rejected without tripping shrink_lock */
     sl_controller_init(&ctrl, &cfg);
     double t = 0.0;
+    for (int i = 0; i < 5; i++, t += 0.04) {
+        obs = make_obs(320, 180, 320.0, false, false, 0, 0, 0);
+        sl_controller_step(&ctrl, &obs, t, q);
+    }
+    obs = make_obs(320, 180, 130.0, false, false, 0, 0, 0);
+    sl_controller_step(&ctrl, &obs, t, q); t += 0.04;
+    obs = make_obs(320, 180, 900.0, false, false, 0, 0, 0);
+    sl_controller_step(&ctrl, &obs, t, q); t += 0.04;
+    obs = make_obs(320, 180, 320.0, false, false, 0, 0, 0);
+    sl_controller_step(&ctrl, &obs, t, q); t += 0.04;
+    NEAR(ctrl.distance_mm, 320.0, 1e-6);
+    assert(!ctrl.shrink_locked);
+
+    /* Desk floor plane z >= 0 clamps exaggerated optical depth */
+    sl_controller_init(&ctrl, &cfg);
+    obs = make_obs(320, 180, 900.0, false, false, 0, 0, 0);
+    sl_controller_step(&ctrl, &obs, 0.0, q);
+    assert(ctrl.work[2] >= -1e-9);
+
+    /* Sustained sudden shrink locks distance against lunging toward a close finger */
+    sl_controller_init(&ctrl, &cfg);
+    t = 0.0;
     for (int i = 0; i < 5; i++, t += 0.05) {
         obs = make_obs(320, 180, 220.0, false, false, 0, 0, 0);
         sl_controller_step(&ctrl, &obs, t, q);
@@ -88,16 +110,16 @@ static void test_distance_guards_and_dropout(void) {
     for (int i = 0; i < 5; i++, t += 0.05) {
         obs = make_obs(320, 180, 520.0, false, false, 0, 0, 0);
         sl_controller_step(&ctrl, &obs, t, q);
-        assert(ctrl.shrink_locked);
         assert(ctrl.distance_mm <= near_mm + 1e-6);
     }
+    assert(ctrl.shrink_locked);
 
-    /* Cropped palm backs off (higher J2) relative to uncropped */
+    /* Cropped palm backs off (higher J2) relative to uncropped once above desk floor clamp */
     SlController steady, cropped;
     sl_controller_init(&steady, &cfg);
     sl_controller_init(&cropped, &cfg);
     double qa[4], qb[4];
-    for (int k = 0; k < 10; k++) {
+    for (int k = 0; k < 30; k++) {
         SlObservation oa = make_obs(320, 180, 320.0, false, false, 0, 0, 0);
         SlObservation ob = make_obs(320, 180, 320.0, true,  false, 0, 0, 0);
         sl_controller_step(&steady,  &oa, k * 0.05, qa);
@@ -106,10 +128,10 @@ static void test_distance_guards_and_dropout(void) {
     assert(qb[1] > qa[1]);
 
     /* Short dropout rides out (active), long dropout resets and holds */
-    assert(sl_controller_step(&steady, NULL, 0.6, qa));
-    assert(!sl_controller_step(&steady, NULL, 1.5, qa));
+    assert(sl_controller_step(&steady, NULL, 1.6, qa));
+    assert(!sl_controller_step(&steady, NULL, 2.5, qa));
     double held[4];
-    assert(!sl_controller_step(&steady, NULL, 1.55, held));
+    assert(!sl_controller_step(&steady, NULL, 2.55, held));
     for (int i = 0; i < 4; i++) NEAR(held[i], qa[i], 1e-12);
 }
 

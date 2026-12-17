@@ -77,6 +77,7 @@ static SlControllerConfig g_ctrl_cfg;
 
 static volatile sig_atomic_t g_running = 1;
 static int g_serial_fd = -1;
+static FILE *g_perf_fp = NULL;
 
 static double now_sec(void) {
     struct timespec ts;
@@ -250,11 +251,13 @@ static void *control_thread(void *arg) {
 
         double now = now_sec();
         int fresh = p.has_data && ((now - p.recv_time) * 1000.0 < DATA_TIMEOUT_MS);
+        int is_new_obs = 0;
 
         if (!fresh) {
             obs_active = sl_controller_step(&ctrl, NULL, now, logical_deg);
         } else if (p.seq != last_obs_seq) {
             last_obs_seq = p.seq;
+            is_new_obs = 1;
             obs_active = sl_controller_step(&ctrl, p.obs.valid ? &p.obs : NULL, now, logical_deg);
         }
 
@@ -262,6 +265,23 @@ static void *control_thread(void *arg) {
             logical_deg[i] = clampd(logical_deg[i], MIN_LOGICAL_DEG[i], MAX_LOGICAL_DEG[i]);
 
         send_logical_angles(logical_deg);
+        double t_uart = now_sec();
+
+        if (g_perf_fp != NULL && is_new_obs) {
+            double rx_ms = p.recv_time * 1000.0;
+            double uart_ms = t_uart * 1000.0;
+            double cap_ms = (double)p.capture_ms;
+            int settled = (obs_active && !ctrl.moving && !ctrl.aim_on[0] && !ctrl.aim_on[1]) ? 1 : 0;
+            fprintf(g_perf_fp,
+                    "%ld,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.1f,%.2f\n",
+                    p.seq, p.obs.valid ? 1 : 0, obs_active ? 1 : 0,
+                    cap_ms, rx_ms, uart_ms,
+                    rx_ms - cap_ms, (t_uart - now) * 1000.0, uart_ms - cap_ms,
+                    ctrl.moving ? 1 : 0, (ctrl.aim_on[0] || ctrl.aim_on[1]) ? 1 : 0, settled,
+                    logical_deg[0], logical_deg[1], logical_deg[2], logical_deg[3],
+                    ctrl.has_distance_mm ? ctrl.distance_mm : 0.0,
+                    ctrl.has_align_error ? ctrl.align_error_deg : -1.0);
+        }
 
         int led = obs_active ? LED_TRACKING : LED_IDLE;
         if (led != last_led) {
@@ -291,6 +311,7 @@ static void *control_thread(void *arg) {
 
 int main(int argc, char **argv) {
     const char *dev = SERIAL_DEV;
+    const char *perf_log_path = NULL;
     g_ctrl_cfg = sl_default_config();
 
     for (int i = 1; i < argc; i++) {
@@ -302,9 +323,23 @@ int main(int argc, char **argv) {
             g_ctrl_cfg.speed_deg_s = clampd(atof(argv[++i]), 1.0, MAX_SPEED_DEG_S);
         } else if (strcmp(argv[i], "--camera-yaw-deg") == 0 && i + 1 < argc) {
             g_ctrl_cfg.camera_yaw_deg = atof(argv[++i]);
+        } else if (strcmp(argv[i], "--perf-log") == 0 && i + 1 < argc) {
+            perf_log_path = argv[++i];
         } else if (argv[i][0] != '-') {
             dev = argv[i];
         }
+    }
+
+    if (perf_log_path != NULL) {
+        g_perf_fp = fopen(perf_log_path, "w");
+        if (g_perf_fp == NULL) {
+            perror("fopen(perf-log)");
+            return 1;
+        }
+        setvbuf(g_perf_fp, NULL, _IOLBF, 0);
+        fprintf(g_perf_fp,
+                "seq,valid,active,cap_ms,rx_ms,uart_ms,cam_to_rx_ms,ctrl_uart_ms,cam_to_action_ms,"
+                "moving,aim_on,settled,j1,j2,j3,j4,dist_mm,align_err_deg\n");
     }
 
     struct sigaction sa;
@@ -354,6 +389,10 @@ int main(int argc, char **argv) {
 
     usleep(100000);
     serialClose(g_serial_fd);
+    if (g_perf_fp != NULL) {
+        fclose(g_perf_fp);
+        g_perf_fp = NULL;
+    }
 
     printf("[main] terminated.\n");
     return 0;

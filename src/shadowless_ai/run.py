@@ -136,6 +136,7 @@ def build_backend(args: argparse.Namespace) -> HandDetectorBackend:
             det_imgsz=args.det_imgsz,
             pose_imgsz=args.pose_imgsz,
             align=args.align,
+            det_interval=args.det_interval,
             detector_threads=args.det_threads,
             pose_threads=args.pose_threads,
             conf=args.det_conf,
@@ -171,6 +172,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument("--align", action="store_true", help="Rotate ONNX pose crop along wrist->middle-MCP")
     parser.add_argument("--smooth-rotation", action="store_true", help="Smooth aligned ROI angle only")
+    parser.add_argument("--det-interval", type=int, default=1,
+                        help="Run Stage-1 detector every N frames while Stage-2 ROI tracking holds (1=every frame)")
 
     parser.add_argument("--hand-scale", type=float, default=1.0)
     parser.add_argument("--no-filter", action="store_true", help="Start without One Euro smoothing")
@@ -180,6 +183,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--preview-flip", action="store_true")
     parser.add_argument("--max-frames", type=int, default=0)
+    parser.add_argument("--perf-log", type=Path, default=None,
+                        help="Optional CSV path for per-frame latency and FPS logging")
     args = parser.parse_args(argv)
 
     suffix = args.pose.suffix.lower()
@@ -197,6 +202,10 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--det-threads requires --detector")
     if args.smooth_rotation and not (args.detector is not None and suffix == ".onnx" and args.align):
         parser.error("--smooth-rotation requires --detector with an .onnx --pose and --align")
+    if args.det_interval < 1:
+        parser.error("--det-interval must be >= 1")
+    if args.det_interval > 1 and not (args.detector is not None and suffix == ".onnx"):
+        parser.error("--det-interval > 1 requires --detector with an .onnx --pose")
     return args
 
 
@@ -211,6 +220,11 @@ def main() -> None:
     postproc = None if args.no_postproc else PostProcessor(smooth=not args.no_filter)
 
     sender = ControlSocketSender(args.socket_path)
+    perf_fp = None
+    if args.perf_log is not None:
+        args.perf_log.parent.mkdir(parents=True, exist_ok=True)
+        perf_fp = args.perf_log.open("w", encoding="utf-8", buffering=1)
+        perf_fp.write("seq,valid,source_tag,cap_ms,queue_ms,infer_ms,post_ms,vision_ms,frame_dt_ms,fps_inst\n")
     start_t = time.monotonic()
     fps_ema = 0.0
     prev_t = start_t
@@ -223,11 +237,12 @@ def main() -> None:
                 time.sleep(0.005)
                 continue
 
-            t_capture = getattr(camera, "last_capture_sec", None) or time.monotonic()
-            ts_ms = int((t_capture - start_t) * 1000)
+            t_read = time.monotonic()
+            t_capture = getattr(camera, "last_capture_sec", None) or t_read
+            ts_ms = int(round(t_capture * 1000.0))
             detections = backend.detect(frame_rgb)
-            now = time.monotonic()
-            stale = args.source == "picam" and now - t_capture >= 0.3
+            t_infer = time.monotonic()
+            stale = args.source == "picam" and t_infer - t_capture >= 0.3
             if stale:
                 detections = []
             if postproc is not None:
@@ -256,12 +271,21 @@ def main() -> None:
                 axis_cam=axis_cam,
                 timestamp_ms=ts_ms,
             )
+            now = time.monotonic()
 
             dt = max(1e-4, now - prev_t)
             prev_t = now
             inst_fps = 1.0 / dt
             fps_ema = inst_fps if fps_ema == 0.0 else 0.9 * fps_ema + 0.1 * inst_fps
             frame_count += 1
+            if perf_fp is not None:
+                tag = det.source_tag if det is not None and det.source_tag else "none"
+                perf_fp.write(
+                    f"{frame_count},{int(live)},{tag},{ts_ms},"
+                    f"{(t_read - t_capture) * 1000.0:.3f},{(t_infer - t_read) * 1000.0:.3f},"
+                    f"{(now - t_infer) * 1000.0:.3f},{(now - t_capture) * 1000.0:.3f},"
+                    f"{dt * 1000.0:.3f},{inst_fps:.2f}\n"
+                )
 
             if args.headless:
                 if frame_count % 30 == 0:
@@ -290,12 +314,18 @@ def main() -> None:
                     toggle = getattr(backend, "toggle_rotation", None)
                     if callable(toggle):
                         toggle()
+                if key == ord("t"):
+                    toggle = getattr(backend, "toggle_tracking", None)
+                    if callable(toggle):
+                        toggle()
                 if key == ord("f") and postproc is not None:
                     postproc.smooth_enabled = not postproc.smooth_enabled
 
             if args.max_frames > 0 and frame_count >= args.max_frames:
                 break
     finally:
+        if perf_fp is not None:
+            perf_fp.close()
         backend.close()
         sender.close()
         camera.close()

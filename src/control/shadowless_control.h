@@ -15,6 +15,7 @@ extern "C" {
 
 #define SL_NUM_JOINTS      4
 #define SL_RECENT_CAP      128
+#define SL_MEDIAN_WIN      5
 
 typedef struct {
     double q_rad[SL_NUM_JOINTS];
@@ -93,6 +94,9 @@ typedef struct {
 
     bool   has_size;
     double inv_dist;
+    double dist_win[SL_MEDIAN_WIN];
+    int    dist_win_count;
+    int    dist_win_idx;
     bool   has_distance_time;
     double distance_time;
     SlTimedDist recent[SL_RECENT_CAP];

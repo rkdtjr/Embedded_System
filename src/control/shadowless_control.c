@@ -413,6 +413,8 @@ bool sl_plan_base_pose(const double q_now_deg[SL_NUM_JOINTS], const double work[
 
 static void reset_distance(SlController *ctrl) {
     ctrl->has_size = false;
+    ctrl->dist_win_count = 0;
+    ctrl->dist_win_idx = 0;
     ctrl->has_distance_time = false;
     ctrl->recent_count = 0;
     ctrl->has_shrink_lock = false;
@@ -442,6 +444,28 @@ void sl_controller_init(SlController *ctrl, const SlControllerConfig *cfg) {
     sl_controller_reset(ctrl);
 }
 
+static double median_distance_push(SlController *ctrl, double raw) {
+    ctrl->dist_win[ctrl->dist_win_idx] = raw;
+    ctrl->dist_win_idx = (ctrl->dist_win_idx + 1) % SL_MEDIAN_WIN;
+    if (ctrl->dist_win_count < SL_MEDIAN_WIN)
+        ctrl->dist_win_count++;
+
+    double buf[SL_MEDIAN_WIN];
+    int n = ctrl->dist_win_count;
+    for (int i = 0; i < n; i++) {
+        double v = ctrl->dist_win[i];
+        int j = i;
+        while (j > 0 && buf[j - 1] > v) {
+            buf[j] = buf[j - 1];
+            j--;
+        }
+        buf[j] = v;
+    }
+    if ((n & 1) == 1)
+        return buf[n / 2];
+    return 0.5 * (buf[n / 2 - 1] + buf[n / 2]);
+}
+
 static bool filtered_distance(SlController *ctrl, bool has_raw, double raw, double now, double *out_mm) {
     if (!has_raw || !isfinite(raw) || raw <= 0.0) {
         if (ctrl->has_distance_time && (now - ctrl->distance_time) > DISTANCE_HOLD_S)
@@ -452,6 +476,9 @@ static bool filtered_distance(SlController *ctrl, bool has_raw, double raw, doub
     }
     ctrl->has_distance_time = true;
     ctrl->distance_time = now;
+
+    /* Reject 1-2 frame scale outliers before shrink_lock and EMA see them. */
+    raw = median_distance_push(ctrl, raw);
 
     int keep = 0;
     bool has_nearest = false;
@@ -654,13 +681,18 @@ bool sl_controller_step(SlController *ctrl, const SlObservation *obs, double now
         double cap = ctrl->cfg.target_mm / exp(0.15) / 1000.0;
         if (cap < depth) depth = cap;
     }
-    double ray_cam[3] = { (x / focal) * depth, (y / focal) * depth, depth };
-    double ray_world[3];
-    mat3_mul_vec(fk.R_world_cam, ray_cam, ray_world);
+    double unit_ray_cam[3] = { x / focal, y / focal, 1.0 };
+    double unit_ray_world[3];
+    mat3_mul_vec(fk.R_world_cam, unit_ray_cam, unit_ray_world);
+    /* Hand cannot physically pass below the desk plane z = 0. */
+    if (fk.p_camera[2] > 0.0 && unit_ray_world[2] < -1e-6) {
+        double floor_depth = fk.p_camera[2] / (-unit_ray_world[2]);
+        if (depth > floor_depth) depth = floor_depth;
+    }
     double work[3] = {
-        fk.p_camera[0] + ray_world[0],
-        fk.p_camera[1] + ray_world[1],
-        fk.p_camera[2] + ray_world[2]
+        fk.p_camera[0] + unit_ray_world[0] * depth,
+        fk.p_camera[1] + unit_ray_world[1] * depth,
+        fk.p_camera[2] + unit_ray_world[2] * depth
     };
     if (ctrl->has_work) {
         double wblend = 1.0 - exp(-dt / WORK_TAU_S);
