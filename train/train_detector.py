@@ -1,4 +1,5 @@
 import argparse
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -8,11 +9,13 @@ import numpy as np
 import torch
 from ultralytics import YOLO
 from ultralytics.data.augment import Compose, RandomPerspective
+from ultralytics.data.build import InfiniteDataLoader, seed_worker
 from ultralytics.data.dataset import YOLODataset
 from ultralytics.models.yolo.pose import PoseTrainer
+from ultralytics.nn.modules.head import Pose26
 from ultralytics.nn.tasks import PoseModel
 from ultralytics.utils.instance import Instances
-from ultralytics.utils.loss import v8PoseLoss
+from ultralytics.utils.loss import E2ELoss, PoseLoss26, v8PoseLoss
 from ultralytics.utils.ops import clip_boxes, xyxy2xywh
 
 FINGERTIP_INDICES = (4, 8, 12, 16, 20)
@@ -285,12 +288,84 @@ class AmodalPoseLoss(v8PoseLoss):
         return kpts_loss, kpts_obj_loss
 
 
+class AmodalPoseLoss26(PoseLoss26):
+    """PoseLoss26 with amodal smooth-L1/OKS supervision, strict in-frame kobj, and RLE loss."""
+
+    def __init__(self, model: torch.nn.Module, *args: Any, **kwargs: Any) -> None:
+        super().__init__(model, *args, **kwargs)
+        self.tau = float(getattr(model, "_amodal_tau", 0.35))
+        self.smooth = bool(getattr(model, "_smooth", False))
+        self._last_imgsz: torch.Tensor | None = None
+
+    def loss(
+        self, preds: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        self._last_imgsz = (
+            torch.tensor(preds["feats"][0].shape[2:], device=self.device, dtype=preds["kpts"].dtype)
+            * self.stride[0]  # type: ignore[index]
+        )
+        return super().loss(preds, batch)
+
+    def calculate_keypoints_loss(
+        self,
+        masks: torch.Tensor,
+        target_gt_idx: torch.Tensor,
+        keypoints: torch.Tensor,
+        stride_tensor: torch.Tensor,
+        target_bboxes: torch.Tensor,
+        pred_kpts: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        kpts_loss = pred_kpts.new_tensor(0.0)
+        kpts_obj_loss = pred_kpts.new_tensor(0.0)
+        rle_loss = pred_kpts.new_tensor(0.0)
+
+        if masks.any():
+            target_bboxes = target_bboxes / stride_tensor
+            gt_kpt_px = keypoints[masks.nonzero(as_tuple=True)[0], target_gt_idx[masks]].clone()
+            stride = stride_tensor.reshape(1, -1).expand_as(masks)[masks]
+            pred_kpt = pred_kpts[masks]
+            known = gt_kpt_px[..., 2] > 0.5
+            in_frame = (gt_kpt_px[..., 2] >= 1.5).float()
+
+            gt_kpt = gt_kpt_px.clone()
+            gt_kpt[..., :2].div_(stride[:, None, None])
+
+            if self.smooth:
+                kpts_loss = normalized_smooth_l1(
+                    pred_kpt[..., :2], gt_kpt[..., :2], target_bboxes[masks], known
+                )
+            else:
+                assert self._last_imgsz is not None
+                img_h, img_w = float(self._last_imgsz[0]), float(self._last_imgsz[1])
+                nx = gt_kpt_px[..., 0] / img_w
+                ny = gt_kpt_px[..., 1] / img_h
+                dx_out = torch.clamp(-nx, min=0.0) + torch.clamp(nx - 1.0, min=0.0)
+                dy_out = torch.clamp(-ny, min=0.0) + torch.clamp(ny - 1.0, min=0.0)
+                coord_weight = known.float() * torch.exp(-torch.hypot(dx_out, dy_out) / self.tau)
+                area = xyxy2xywh(target_bboxes[masks])[:, 2:].prod(1, keepdim=True)
+                d = (pred_kpt[..., 0] - gt_kpt[..., 0]).pow(2) + (pred_kpt[..., 1] - gt_kpt[..., 1]).pow(2)
+                sigmas = self.keypoint_loss.sigmas
+                e = d / ((2.0 * sigmas).pow(2) * (area + 1e-9) * 2.0)
+                norm_factor = coord_weight.shape[1] / (coord_weight.sum(dim=1, keepdim=True) + 1e-9)
+                kpts_loss = (norm_factor * ((1.0 - torch.exp(-e)) * coord_weight)).mean()
+
+            if self.rle_loss is not None and pred_kpt.shape[-1] in (4, 5):
+                rle_loss = self.calculate_rle_loss(pred_kpt, gt_kpt, known).clamp(min=0)
+            if pred_kpt.shape[-1] in (3, 5):
+                kpts_obj_loss = self.bce_pose(pred_kpt[..., 2], in_frame)
+
+        return kpts_loss, kpts_obj_loss, rle_loss
+
+
 class AmodalPoseModel(PoseModel):
     def __init__(self, *args: Any, tau: float = 0.35, **kwargs: Any) -> None:
         self._amodal_tau = tau
         super().__init__(*args, **kwargs)
 
-    def init_criterion(self) -> AmodalPoseLoss:
+    def init_criterion(self) -> Any:
+        head = self.model[-1]  # type: ignore[index]
+        if isinstance(head, Pose26):
+            return E2ELoss(self, AmodalPoseLoss26) if getattr(head, "one2one_cv2", None) is not None else AmodalPoseLoss26(self)
         return AmodalPoseLoss(self, tau=self._amodal_tau)
 
 
@@ -331,6 +406,25 @@ class AmodalPoseTrainer(PoseTrainer):
         if weights:
             model.load(weights)
         return model
+
+    def get_dataloader(self, dataset_path: str, batch_size: int = 16, rank: int = 0, mode: str = "train") -> Any:
+        if os.path.exists("/dev/shm"):
+            st = os.statvfs("/dev/shm")
+            if st.f_bavail * st.f_frsize < 512 * 1024 * 1024:
+                dataset = self.build_dataset(dataset_path, mode, batch_size)
+                shuffle = mode == "train"
+                nw = min(self.args.workers, 2) if shuffle else 0
+                return InfiniteDataLoader(
+                    dataset=dataset,
+                    batch_size=min(batch_size, len(dataset)),
+                    shuffle=shuffle,
+                    num_workers=nw,
+                    prefetch_factor=1 if nw > 0 else None,
+                    pin_memory=True,
+                    collate_fn=getattr(dataset, "collate_fn", None),
+                    worker_init_fn=seed_worker,
+                )
+        return super().get_dataloader(dataset_path, batch_size=batch_size, rank=rank, mode=mode)
 
     def build_dataset(self, img_path: str, mode: str = "train", batch: int | None = None) -> Any:
         m: Any = self.model

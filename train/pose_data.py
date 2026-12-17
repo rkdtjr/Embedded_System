@@ -70,8 +70,8 @@ class AmodalHandCropDataset(Dataset):
         img_size: int = 192,
         augment: bool = True,
         align: bool = False,
-        p_edge: float = 0.35,
-        p_closeup: float = 0.20,
+        p_edge: float = 1.0 / 3.0,
+        p_closeup: float = 1.0 / 3.0,
         uint8_hwc: bool = False,
     ) -> None:
         self.items = items
@@ -81,6 +81,8 @@ class AmodalHandCropDataset(Dataset):
         self.p_edge = p_edge
         self.p_closeup = p_closeup
         self.uint8_hwc = uint8_hwc
+        axis = np.linspace(0.0, 1.0, img_size, dtype=np.float32)
+        self._grid_x, self._grid_y = np.meshgrid(axis, axis)
 
     def __len__(self) -> int:
         return len(self.items)
@@ -163,12 +165,61 @@ class AmodalHandCropDataset(Dataset):
             pts_crop[:, 0] = 1.0 - pts_crop[:, 0]
 
         if self.augment:
-            if np.random.rand() < 0.6:
-                alpha = float(np.random.uniform(0.75, 1.25))
-                beta = float(np.random.uniform(-20.0, 20.0))
-                crop = np.clip(crop.astype(np.float32) * alpha + beta, 0, 255).astype(np.uint8)
+            do_bc = np.random.rand() < 0.6
+            do_wb = np.random.rand() < 0.5
+            do_spot = np.random.rand() < 0.35
+            if do_bc or do_wb or do_spot:
+                crop_f = crop.astype(np.float32)
+                if do_bc:
+                    alpha = float(np.random.uniform(0.75, 1.25))
+                    beta = float(np.random.uniform(-20.0, 20.0))
+                    crop_f = crop_f * alpha + beta
+                if do_wb:
+                    gain = np.random.uniform(0.85, 1.15, size=(1, 1, 3)).astype(np.float32)
+                    crop_f = crop_f * gain
+                if do_spot:
+                    sx = float(np.random.uniform(0.0, 1.0))
+                    sy = float(np.random.uniform(0.0, 1.0))
+                    sigma = float(np.random.uniform(0.22, 0.55))
+                    amp = (
+                        float(np.random.uniform(0.20, 0.50))
+                        if np.random.rand() < 0.7
+                        else float(np.random.uniform(-0.35, -0.15))
+                    )
+                    d2 = (self._grid_x - sx) ** 2 + (self._grid_y - sy) ** 2
+                    spot = np.exp(-0.5 * d2 / (sigma * sigma))[..., None]
+                    crop_f = crop_f * (1.0 + amp * spot)
+                crop = np.clip(crop_f, 0.0, 255.0).astype(np.uint8)
+
+            if np.random.rand() < 0.25:
+                in_pts = pts_crop[vis_mask]
+                if len(in_pts) > 0:
+                    anchor = in_pts[int(np.random.randint(len(in_pts)))]
+                    ax = float(anchor[0] + np.random.uniform(-0.10, 0.10)) * self.img_size
+                    ay = float(anchor[1] + np.random.uniform(-0.10, 0.10)) * self.img_size
+                else:
+                    ax = float(np.random.uniform(0.25, 0.75)) * self.img_size
+                    ay = float(np.random.uniform(0.25, 0.75)) * self.img_size
+                half_len = float(np.random.uniform(0.225, 0.55)) * self.img_size
+                theta = float(np.random.uniform(0.0, np.pi))
+                dx, dy = np.cos(theta) * half_len, np.sin(theta) * half_len
+                p1 = (int(round(ax - dx)), int(round(ay - dy)))
+                p2 = (int(round(ax + dx)), int(round(ay + dy)))
+                thickness = int(np.random.randint(8, 23))
+                color = tuple(int(c) for c in np.random.randint(0, 256, size=3))
+                cv2.line(crop, p1, p2, color, thickness=thickness, lineType=cv2.LINE_AA)
+
             if np.random.rand() < 0.15:
-                crop = cv2.GaussianBlur(crop, (3, 3), 0)
+                n_patches = int(np.random.randint(1, 3))
+                area_total = float(self.img_size * self.img_size)
+                for _ in range(n_patches):
+                    area = float(np.random.uniform(0.03, 0.10)) * area_total
+                    aspect = float(np.random.uniform(0.5, 2.0))
+                    pw = max(6, min(self.img_size // 2, int(round(np.sqrt(area * aspect)))))
+                    ph = max(6, min(self.img_size // 2, int(round(np.sqrt(area / aspect)))))
+                    x0 = int(np.random.randint(0, self.img_size - pw + 1))
+                    y0 = int(np.random.randint(0, self.img_size - ph + 1))
+                    crop[y0 : y0 + ph, x0 : x0 + pw] = np.random.randint(0, 256, size=3, dtype=np.uint8)
 
         if self.uint8_hwc:
             x_tensor = torch.from_numpy(crop)

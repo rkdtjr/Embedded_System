@@ -1,4 +1,4 @@
-"""Pack the A2 splits and wrist-relative supervision once, without copying images."""
+"""Pack train/val hand pose splits and wrist-relative 3D labels without copying images."""
 import argparse
 import json
 from pathlib import Path

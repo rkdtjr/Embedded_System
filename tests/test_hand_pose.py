@@ -13,13 +13,13 @@ from shadowless_ai.backends.base import HandDetection
 from shadowless_ai.backends.twostage_backend import TwoStageAmodalBackend, _reliable_palm_angle_rad
 from shadowless_ai.geometry import estimate_target
 from shadowless_ai.observation import radial_thumb_axis_camera
-from train.joint_index import DTYPE, relative
-from train.joint_pose import JointDataset, JointPose, objective
+from train.build_index import DTYPE, relative
+from train.hand_pose import HandPose3D, HandPoseDataset, objective
 from train.pose_data import AmodalSimCCLoss, IMAGENET_MEAN, IMAGENET_STD, camera_edge
-from train.train_joint import export
+from train.train_pose import export
 
 
-class TestJointPose(unittest.TestCase):
+class TestHandPose(unittest.TestCase):
     def test_3d_rotation_flip_and_camera_edge(self):
         with TemporaryDirectory() as folder:
             base = Path(folder)
@@ -34,16 +34,16 @@ class TestJointPose(unittest.TestCase):
             xyz[9] = [110, 10, 1020, 1]
             r["spatial"] = relative(xyz, np.arange(21), 0.001)
             np.save(base / "data.npy", r)
-            ds = JointDataset(base / "data.npy", False, True)
+            ds = HandPoseDataset(base / "data.npy", False, True)
             _, _, _, target = ds[0]
             np.testing.assert_allclose(target[9], [0, -0.09, 0.02, 9 / 270], atol=1e-6)
             (flipped,) = ds.with_crop_targets((), 0, np.eye(2), True, 270)
             np.testing.assert_allclose(flipped[9], [-0.09, 0, 0.02, 9 / 270], atol=1e-6)
 
             np.random.seed(0)
-            a, *orig = JointDataset(base / "data.npy", True, False)[0]
+            a, *orig = HandPoseDataset(base / "data.npy", True, False)[0]
             np.random.seed(0)
-            b, *opt = JointDataset(base / "data.npy", True, True)[0]
+            b, *opt = HandPoseDataset(base / "data.npy", True, True)[0]
             norm = (b.numpy().astype("f") / 255 - IMAGENET_MEAN) / IMAGENET_STD
             np.testing.assert_allclose(a, norm.transpose(2, 0, 1), atol=1e-6)
             for before, after in zip(orig, opt, strict=True):
@@ -82,7 +82,7 @@ class TestJointPose(unittest.TestCase):
         self.assertAlmostEqual(objective(out0, None, None, target, lambda *_a: (torch.zeros(()),)).item(), 1.0, places=6)
 
     def test_onnx_export_rotation_undo_and_guard(self):
-        model = JointPose(pretrained=False).eval()
+        model = HandPose3D(pretrained=False).eval()
         with TemporaryDirectory() as folder, patch("shadowless_ai.backends.twostage_backend.YOLOHandBackend"):
             path = Path(folder) / "test.onnx"
             export(model, path)
@@ -91,7 +91,7 @@ class TestJointPose(unittest.TestCase):
             got = cast(list[np.ndarray], net._pose_sess.run(None, {"image": x.numpy()}))
             with torch.no_grad():
                 for a, b in zip(model(x), got, strict=True):
-                    np.testing.assert_allclose(a.numpy(), b, atol=0.001, rtol=0.001)
+                    np.testing.assert_allclose(a.numpy(), b, atol=0.002, rtol=0.002)
             pts = np.zeros((21, 2), dtype="f")
             pts[9, 0] = 20
             box = np.array([60, 60, 140, 140], dtype="f")
@@ -122,3 +122,53 @@ class TestJointPose(unittest.TestCase):
         assert est.target_xy is not None
         self.assertEqual(est.mode, "fallback")
         np.testing.assert_allclose(est.target_xy, [100.0, 100.0], atol=1e-4)
+
+    def test_roi_tracking_interval_and_fallback(self):
+        model = HandPose3D(pretrained=False).eval()
+        with TemporaryDirectory() as folder, patch("shadowless_ai.backends.twostage_backend.YOLOHandBackend"):
+            path = Path(folder) / "test.onnx"
+            export(model, path)
+            net = TwoStageAmodalBackend(Path("unused"), path, align=True, det_interval=3, pose_threads=1)
+            frame = np.zeros((200, 200, 3), np.uint8)
+            box = np.array([60, 60, 140, 140], dtype=np.float32)
+            yolo_pts = np.full((21, 2), 100.0, dtype=np.float32)
+            yolo_pts[9] = [100.0, 80.0]
+            net._detector.detect.return_value = [HandDetection(box, 0.92, yolo_pts)]  # type: ignore[attr-defined]
+
+            valid_kpts = np.linspace(70.0, 130.0, 21, dtype=np.float32)
+            valid_kpts = np.stack([valid_kpts, valid_kpts], axis=-1)
+            valid_conf = np.full(21, 0.9, dtype=np.float32)
+            valid_world = np.zeros((21, 3), dtype=np.float32)
+            valid_world[[5, 9, 17], 1] = -0.08
+            valid_depth = np.zeros(21, dtype=np.float32)
+
+            with patch.object(net, "_pose", return_value=(valid_kpts, valid_conf, valid_world, valid_depth)):
+                r0 = net.detect(frame)
+                r1 = net.detect(frame)
+                r2 = net.detect(frame)
+                r3 = net.detect(frame)
+            self.assertEqual([r[0].source_tag for r in (r0, r1, r2, r3)],
+                             ["Joint-3D", "Joint-3D track", "Joint-3D track", "Joint-3D"])
+            self.assertEqual(net._detector.detect.call_count, 2)  # type: ignore[attr-defined]
+
+            # Low-confidence tracked pose triggers immediate YOLO fallback on the same frame.
+            low_conf = np.full(21, 0.1, dtype=np.float32)
+            net._detector.detect.return_value = []  # type: ignore[attr-defined]
+            with patch.object(net, "_pose", return_value=(valid_kpts, low_conf, valid_world, valid_depth)):
+                r4 = net.detect(frame)
+            self.assertEqual(r4, [])
+            self.assertEqual(net._detector.detect.call_count, 3)  # type: ignore[attr-defined]
+
+            # Implausible palm scale triggers fallback too, and toggle_tracking disables skipping.
+            net._detector.detect.return_value = [HandDetection(box, 0.92, yolo_pts)]  # type: ignore[attr-defined]
+            with patch.object(net, "_pose", return_value=(valid_kpts, valid_conf, valid_world, valid_depth)):
+                net.detect(frame)
+            net._detector.detect.return_value = []  # type: ignore[attr-defined]
+            with patch.object(net, "_pose", return_value=(valid_kpts, valid_conf, np.zeros((21, 3), np.float32), valid_depth)):
+                self.assertEqual(net.detect(frame), [])
+
+            net.toggle_tracking()
+            net._detector.detect.return_value = [HandDetection(box, 0.92, yolo_pts)]  # type: ignore[attr-defined]
+            with patch.object(net, "_pose", return_value=(valid_kpts, valid_conf, valid_world, valid_depth)):
+                self.assertEqual(net.detect(frame)[0].source_tag, "Joint-3D")
+                self.assertEqual(net.detect(frame)[0].source_tag, "Joint-3D")

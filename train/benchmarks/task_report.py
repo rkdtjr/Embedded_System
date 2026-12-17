@@ -37,7 +37,7 @@ def report(out):
         print(r)
         parts.append(f"<tr><td>{titles[r['group']]}</td><td>{escape(r['model'])}</td>"
                      f"<td>{r['score']:.2f}</td><td>{r['missing']} / {r['n']}</td></tr>")
-    parts.append('''</table><p>MP는 MediaPipe, Hybrid는 YOLO와 MediaPipe의 조합이다.
+    parts.append('''</table><p>MP는 MediaPipe 단독, YOLO+MediaPipe는 YOLO 검출기와 MediaPipe 랜드마크 모델의 조합이다.
     F1은 같은 번호의 관절이 허용 거리 안에 있는 경우만 정답으로 인정한다.
     빠진 관절과 화면에 잘못 추가된 관절 모두 감점한다.
     추적 출력이 없거나 이전 위치만 유지하면 해당 사례는 0점이다.</p>

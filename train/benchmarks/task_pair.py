@@ -3,7 +3,6 @@ import argparse
 from contextlib import ExitStack
 import json
 from pathlib import Path
-from unittest.mock import patch
 from zipfile import ZipFile
 
 import cv2
@@ -23,11 +22,15 @@ def model(name):
     if name == 'MP':
         opts += ['--pose', 'data/models/hand_landmarker.task']
     else:
-        opts += ['--detector', str(DETECTOR), '--det-imgsz', '256', '--det-threads', '2', '--pose-threads', '2']
-        if name == 'Hybrid':
+        if '::' in name:
+            det_path, pose_spec = name.split('::', 1)
+        else:
+            det_path, pose_spec = str(DETECTOR), name
+        opts += ['--detector', det_path, '--det-imgsz', '256', '--det-threads', '2', '--pose-threads', '2']
+        if pose_spec == 'YOLO+MP':
             opts += ['--pose', 'data/models/hand_landmarks_detector.tflite']
         else:
-            opts += ['--pose', str(name), '--align', '--smooth-rotation']
+            opts += ['--pose', str(pose_spec), '--align', '--smooth-rotation']
     return build_backend(parse_args(opts))
 
 
@@ -114,23 +117,16 @@ def cases(z):
 
 
 def track(name, backend, frames):
-    rotated = name not in ('MP', 'Hybrid')
+    pose_spec = name.split('::', 1)[-1]
+    rotated = pose_spec not in ('MP', 'YOLO+MP')
     post = PostProcessor()
     if rotated:
         if backend.rotation_filter:
             backend.toggle_rotation()
         backend.toggle_rotation()
-    clock = None
     detections = []
-    with ExitStack() as stack:
-        # Replay the same video clock for ROI rotation, independent of host CPU load.
-        if rotated:
-            clock = stack.enter_context(patch('shadowless_ai.backends.twostage_backend.time'))
-        for i, frame in enumerate(frames):
-            t = i/15.
-            if clock is not None:
-                clock.monotonic.return_value = t
-            detections = post(backend.detect(frame), t)
+    for i, frame in enumerate(frames):
+        detections = post(backend.detect(frame), i / 15.)
     d = detections[0] if detections else None
     if d is None or d.hold or d.landmarks_px is None:
         return None, None
@@ -156,7 +152,7 @@ def tile(im, xy, mask, title):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--models', nargs='+', default=['MP', 'Hybrid'])
+    p.add_argument('--models', nargs='+', default=['MP', 'YOLO+MP'])
     p.add_argument('--out', type=Path, default=Path('results/grip_partial'))
     args = p.parse_args()
     cv2.setNumThreads(1)
@@ -183,7 +179,8 @@ def main():
                 f1 = score(gt, known, pred, mask, tolerance)
                 metrics[name] = dict(f1=f1, missing=pred is None)
                 label = 'miss' if pred is None else f'{100*f1:.1f}'
-                tiles.append(tile(bg,pred,mask,Path(name).stem+'  '+label))
+                short = Path(name.split('::', 1)[-1]).stem
+                tiles.append(tile(bg,pred,mask,short+'  '+label))
             file = f'{len(rows):03}.jpg'
             if not cv2.imwrite(str(args.out/file), np.hstack(tiles)):
                 raise OSError(file)
