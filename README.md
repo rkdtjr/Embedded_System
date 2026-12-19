@@ -537,7 +537,7 @@ cd ~/Embedded_System
 |---|---|---|
 | 이동현 | [commast](https://github.com/commast) | 소프트웨어 설계 및 방향성 |
 | 이강석 | [rkdtjr](https://github.com/rkdtjr) | 구조물 설계, 시뮬레이터 제작, 모델 후처리 |
-| 윤종주 | [YunJJ-kumoh](https://github.com/YunJJ-kumoh) | 전자 및 전기 설계, 소프트웨어 구현 |
+| 윤종주 | [YunJJ-kumoh](https://github.com/YunJJ-kumoh) | 전자 및 전기 설계, 소프트웨어 구현, 자체 모델 훈련 |
 | 권재현 | [BamBird](https://github.com/BamBird) | 방향성 기획 및 가설 수립, 조립 |
 | 공통 | | 테스트 및 보완, 발표 준비 |
 
