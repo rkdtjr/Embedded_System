@@ -126,8 +126,8 @@
   - 앞 링크는 카메라 케이블 길이 500 mm 제한과 프린터 출력 크기 236 mm 제한으로 250 mm에서 230 mm로 축소
 - 서보 토크를 고려하여 베이스·팔에 MG996R, 헤드 2축에 SG90 배치
 - 무게추(동전 최대 18개)로 J2 부하 감소
-- build123d 코드(`cad_lamp.py`)로 부품 생성 및 간섭 검사
-  - 출력 부품 13개, Solid PLA 기준 약 782 g
+- build123d 코드(`cad_lamp.py`)로 부품 생성 및 간섭 검사, v1 → v12
+  - 출력 부품 13개, Solid PLA 기준 약 782 g (CAD 계산값)
 - 관절 속도 최대 45 °/s (C 데몬, Pico 양쪽에서 제한)
 
 #### 전원 예산
@@ -153,7 +153,7 @@
 
 | 항목 | 버전 |
 |---|---|
-| Raspberry Pi OS / 커널 | Raspberry Pi OS (Debian 13 trixie), 커널 TODO(이강석: Pi 조회) |
+| Raspberry Pi OS / 커널 | TODO(이강석: Pi 조회) |
 | Python | 3.11 이상 3.14 미만 (`pyproject.toml`), Pi 3.13.5 |
 | 추론 런타임 | TODO(YunJJ: 최종 모델 기준 패키지·버전) |
 | gcc | TODO(이강석: Pi 조회) |
@@ -193,27 +193,21 @@ TODO(YunJJ: 시도한 모델, 비교 결과, 최종 선택 이유)
 
 ![작업점과 조명축](docs/images/hand_axis.png)
 
-작업점과 조명축
-
-$$\mathbf{T} = \frac{P_4 + P_8}{2}$$
-
-$$\mathbf{u} = \frac{P_5 - P_{17}}{\lVert P_5 - P_{17} \rVert}, \qquad \mathbf{v} = \frac{P_2 - P_{17}}{\lVert P_2 - P_{17} \rVert}, \qquad \mathbf{a} = \frac{\mathbf{u} + \mathbf{v}}{\lVert \mathbf{u} + \mathbf{v} \rVert}$$
-
-- $P_k$: MediaPipe 형식 손 관절 $k$번 점 (World 좌표)
-- 조명축 $\mathbf{a}$는 엄지·검지 쪽에서 조명이 들어오도록 받침·팔 자세 결정에 사용
+- 작업점 T: 엄지 끝 P4와 검지 끝 P8의 중점
+- 조명축 a: 새끼 뿌리 P17 기준 검지 뿌리 P5 방향 단위벡터 u와 엄지 뿌리 P2 방향 단위벡터 v의 합을 정규화
+  - World 좌표로 계산, 엄지·검지 쪽에서 조명이 들어오도록 받침·팔 자세 결정에 사용
 - 손바닥 잘림: 손목과 손가락 뿌리 5점(0, 5, 9, 13, 17) 중 화면 안 점이 4개 미만이면 잘림으로 판단
+- 손까지 거리: 손바닥 4개 구간의 화면 길이와 평균 손 치수로 계산
+  - 기준 길이: 0–9 95 mm, 5–17 75 mm, 0–5 96 mm, 0–17 90 mm
+  - World 좌표로 기울기 보정 후 구간별 거리의 중앙값 사용
+  - 보정 길이 25 mm 미만 또는 화면 길이 8 px 미만 구간 제외, 유효 구간 2개 이상일 때만 출력
 
-손까지 거리
-
-$$f = \frac{h}{2\tan(\theta_v / 2)} \approx 481.4\ \text{px} \qquad (h = 360\ \text{px},\ \theta_v = 41^\circ)$$
-
-$$d = \frac{f}{\operatorname{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \right)}, \qquad c_i = \frac{\lVert \mathbf{p}_{i,xy} \rVert}{\lVert \mathbf{p}_i \rVert}$$
-
-- $\ell_i$: 손바닥 구간 $i$의 화면 길이 (px)
-- $L_i$: 평균 손 치수 기준 길이. 0–9 95 mm, 5–17 75 mm, 0–5 96 mm, 0–17 90 mm
-- $s$: 손 크기 배율 `--hand-scale` (기본 1.0)
-- $c_i$: World 좌표 구간 벡터 $\mathbf{p}_i$의 기울기 보정 계수
-- 보정 길이 25 mm 미만 또는 화면 길이 8 px 미만 구간 제외, 유효 구간 2개 이상일 때만 출력
+```
+f = h / (2·tan(41°/2)) ≈ 481.4 px   (h = 360 px, 수직 화각 41°)
+d = f / median_i( ℓ_i / (s · L_i · c_i) )
+    ℓ_i: 화면 길이(px), L_i: 기준 길이(mm), s: --hand-scale(기본 1.0)
+    c_i = |World xy 성분| / |World 3D 길이|
+```
 
 ### 3.4 추론 결과에 따른 구동 규칙
 
@@ -252,7 +246,7 @@ $$d = \frac{f}{\operatorname{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \r
 
 ```bash
 ./src/control/shadowless_ctrl /dev/ttyACM0 --perf-log ctrl_perf.csv
-./demo.sh --headless --perf-log vision_perf.csv
+PYTHONPATH=src .venv/bin/python -m shadowless_ai.run <최종 모델 옵션> --headless --perf-log vision_perf.csv
 ```
 
 - Python과 C가 동일한 `CLOCK_MONOTONIC` 사용
@@ -266,6 +260,20 @@ $$d = \frac{f}{\operatorname{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \r
 ### 4.1 프로세스 및 스레드 구조
 
 ![프로세스·스레드·IPC 구조](docs/images/multitask_sync.png)
+
+```
+Python 프로세스
+  캡처 스레드: capture_array() → 최신 프레임 갱신 → notify_all()
+  메인 스레드: wait_for(새 프레임, 50 ms) → 손 추적 → 관측값 계산 → sendto()
+      │ AF_UNIX SOCK_DGRAM /tmp/shadowless_light.sock
+C 프로세스
+  수신 스레드: recv() → 파싱 → mutex 내 최신 패킷 갱신 → cond_signal()
+  제어 스레드: cond_timedwait(20 ms) → 패킷 복사 → 제어 계산 → 시리얼 전송
+  main 스레드: 시리얼 초기화, 스레드 생성·join, SIGINT/SIGTERM 처리
+      │ USB CDC 시리얼 /dev/ttyACM0 115200 bps
+Pico
+  단일 loop: 명령 수신, 20 ms 주기 서보 갱신
+```
 
 ### 4.2 프로세스 및 스레드 분리 목적
 
@@ -415,7 +423,7 @@ send_logical_angles(logical_deg);
 
 ### 5.1 사전 준비
 
-- Raspberry Pi OS (Debian 13 trixie)
+- Raspberry Pi OS TODO(이강석: 버전 조회)
 - 카메라 설정 TODO(YunJJ: 실제 설정 방법)
 - `picamera2` 설치 방식 TODO(YunJJ: 시스템 패키지 사용 여부)
 
@@ -436,15 +444,12 @@ sudo usermod -aG dialout $USER
 
 ### 5.2 모델 파일
 
-- `demo.sh` 기본 모델 경로 (저장소 미포함) TODO(YunJJ: 모델 파일 받는 방법)
-  - 검출기: `runs/simcc_pose/cropfix_1215/best_256_ncnn_model`
-  - 관절 모델: `runs/simcc_pose/joint_query3_1217/model/best_3d.onnx`
-- `./demo.sh --mp` 사용 시 MediaPipe 모델
+TODO(YunJJ: 최종 모델 파일 받는 방법과 위치)
 
-```bash
+<!-- MediaPipe 사용 시:
 mkdir -p data/models
 wget -O data/models/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
-```
+-->
 
 ### 5.3 Pico 펌웨어
 
@@ -488,12 +493,11 @@ cd ../..
 ./src/control/shadowless_ctrl /dev/ttyACM0 --target-dist-mm 320 --max-speed-deg-s 45 --camera-yaw-deg 180
 
 # 터미널 2
-./demo.sh          # 자체 모델 (YOLO 검출기 NCNN + 3D 관절 모델 ONNX)
-./demo.sh --mp     # MediaPipe Hand Landmarker
+PYTHONPATH=src .venv/bin/python -m shadowless_ai.run <최종 모델 옵션> --headless
 ```
 
 - 선택 옵션: `--tolerance-mm`, `--perf-log`, `--source webcam`, `--hand-scale`
-- `demo.sh`: `PYTHONPATH`, `DISPLAY` 설정 후 `shadowless_ai.run` 실행. 뒤에 붙인 옵션은 `run.py`로 그대로 전달
+- TODO(YunJJ: 시연 시 실제 실행 명령, 최종 모델 옵션)
 
 ### 5.6 시뮬레이터
 
@@ -515,7 +519,8 @@ python demo/demo_follow_app.py --cad
 
 ### 6.1 실물 데모
 
-- 실물 시험 영상
+- 12-16 실물 시험 영상, lamp-control 브랜치 제어기(IK 미사용 시각 서보) 사용
+- main 제어기 실물 영상 없음 TODO(팀 전체: main 기준 재촬영 여부)
 
 | 영상 | 내용 |
 |---|---|
@@ -528,8 +533,20 @@ python demo/demo_follow_app.py --cad
 
 | 영상 | 내용 |
 |---|---|
-| ![관절 슬라이더](docs/images/mujoco_slider_demo.gif) <br> [관절 조작, 1분 46초](docs/videos/mujoco_slider_demo.mp4) | J1~J4 개별 조작, 작업물 조준, 헤드 카메라 시점 확인 |
+| ![관절 슬라이더](docs/images/mujoco_slider_demo.gif) <br> [관절 조작, 1분 46초](docs/videos/mujoco_slider_demo.mp4) | J1~J4 개별 조작, 작업물 조준(오차 0.13°), 헤드 카메라 시점 확인 |
 | ![손 추종](docs/images/mujoco_follow_demo.gif) <br> [손 추종, 1분 24초](docs/videos/mujoco_follow_demo.mp4) | main 제어기 연결, 손 위치 변경에 따른 4축 추종 |
+
+main 제어기 시뮬레이션 검증
+
+| 조건 | 조준 오차 | 램프–작업점 거리 |
+|---|---|---|
+| 손 고정 2개 위치, 12 s | 0.4°, 0.7° | 324, 313 mm |
+| 3~4 cm/s로 4개 지점 연속 이동 | ≤ 0.7°, 추적 손실 0회 | 286 ~ 323 mm |
+| 손 이동 경로 (Y +100, X +80, Y −220 mm, 회전 −60°) | 0.3 ~ 1.0° | 281 ~ 304 mm |
+
+- 15 cm 순간 이동 시 손이 헤드 카메라 수직 화각 41° 밖으로 벗어나 추적 실패
+- 손이 정면에 있어도 J1이 약 −50° 회전
+  - 추정 원인: `sl_plan_base_pose`가 사선 조명 자세를 선택
 
 ---
 
@@ -555,12 +572,12 @@ python demo/demo_follow_app.py --cad
 하드웨어 및 기구
 
 - 동봉 플라스틱 혼에 M3 나사 체결 불가, J2 혼 나사 조립 곤란 (12-05 ~ 12-08)
-  - 금속 혼(25T) 적용, J2 브래킷 홈·벽 두께 수정, 조립 순서 변경
+  - 금속 혼(25T) 적용, J2 브래킷 홈·벽 두께 수정, 조립 순서 변경 (CAD v5 ~ v9)
 - J1 흔들림 발생 (12-11)
   - 4.8 mm 스페이서 사용 시 턴테이블이 서보 혼에만 지지됨
   - 4.3 mm 스페이서로 교체하여 턴테이블을 슬라이딩 링에 지지 (12-15)
 - LED 기판 뒷면 납땜(약 2.5 mm)으로 어댑터 장착 불가 (12-17)
-  - 어댑터 상단 턱 제거, 뒷면 공간 3.5 mm로 재설계
+  - 어댑터 상단 턱 제거, 뒷면 공간 3.5 mm로 재설계 (CAD v12)
 
 개발 일정
 
@@ -576,6 +593,7 @@ python demo/demo_follow_app.py --cad
 - 손이 헤드 카메라 수직 화각 41° 밖으로 빠르게 이동하면 추적 실패, 관절 속도 45 °/s 제한
 - 서보 전원이 브레드보드 전원 레일 경유 (일반적으로 약 1 A 수준 허용)
   - 이후 배선 변경 여부 TODO(윤종주)
+- main 제어기 실물 시험 기록 없음
 
 ### 7.3 향후 개선 사항
 
@@ -584,7 +602,7 @@ python demo/demo_follow_app.py --cad
 - 사용자별 손 크기 보정 절차 추가
 - 영상 밝기 기반 LED 밝기 연속 조절
 - 서보 전원을 단자대로 분리, 브레드보드를 PCB로 교체
-
+- 두손을 인시하여 라이트의 거리및 각도 조절 추가
 ---
 
 ## 8. 팀원 및 역할
