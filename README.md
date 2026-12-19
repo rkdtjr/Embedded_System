@@ -21,7 +21,7 @@
 |---|---|
 | [src/shadowless_ai](src/shadowless_ai/) | On-device hand tracking, post-processing, and observation sender (Python, Pi 5) |
 | [src/control](src/control/) | 4-axis kinematics, IK, trajectory planner, and 50Hz motor control daemon (C, wiringPi) |
-| [src/pico](src/pico/) | 4-axis servo & LED PWM firmware (Raspberry Pi Pico) |
+| [src/pico](src/pico/) | 4-axis servo & LED PWM firmware (Raspberry Pi Pico 2) |
 | [train](train/) | 3D hand pose and YOLO model training and HInt 80-case benchmarks |
 | [tests](tests/) | C (ASan/UBSan) and Python invariant tests |
 | [check.sh](check.sh) | Ruff, Pyright, Clang Static Analyzer, and test runner |
@@ -48,7 +48,7 @@
 - 관측값 계산: 작업점, 손까지 거리, 손바닥 잘림 여부, 조명축
 - 순기구학, 해석적 손목 IK, 받침·팔 자세 계획 기반 4축 각도 결정
   - 작업점까지 목표 거리 320 mm 유지
-- 손 미검출 0.4 s 경과 시 정지, 통신 300 ms 단절 시 HOLD, 종료 시 홈 자세 복귀
+- 손 미검출 시 조준 정지, 0.4 s 후 HOLD, 통신 300 ms 단절 시 HOLD, 종료 시 홈 자세 복귀
 
 ### 제안 대비 변경 사항
 
@@ -204,7 +204,8 @@ Raspberry Pi 5에서 두 모델을 순서대로 실행한다. 기본 카메라 �
 \mathbf{u} = \frac{P_5 - P_{17}}{\lVert P_5 - P_{17} \rVert}, \qquad \mathbf{v} = \frac{P_2 - P_{17}}{\lVert P_2 - P_{17} \rVert}, \qquad \mathbf{a} = \frac{\mathbf{u} + \mathbf{v}}{\lVert \mathbf{u} + \mathbf{v} \rVert}
 ```
 
-- $`P_k`$: 손 관절 21점 중 $`k`$번 점 (World 좌표)
+- $`P_k`$: 손 관절 21점 중 $`k`$번 점
+- 작업점 $`\mathbf{T}`$는 화면 좌표(px), 조명축 $`\mathbf{u}`$, $`\mathbf{v}`$, $`\mathbf{a}`$는 World 좌표로 계산
 - 조명축 $`\mathbf{a}`$는 엄지·검지 쪽에서 조명이 들어오도록 받침·팔 자세 결정에 사용
 - 손바닥 잘림: 손목과 손가락 뿌리 5점(0, 5, 9, 13, 17) 중 화면 안 점이 4개 미만이면 잘림으로 판단
 
