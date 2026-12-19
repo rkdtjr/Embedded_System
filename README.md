@@ -154,7 +154,7 @@
 | 항목 | 버전 |
 |---|---|
 | Raspberry Pi OS / 커널 | TODO(이강석: Pi 조회) |
-| Python | 3.11 이상 3.13 미만 (`pyproject.toml`), Pi 실제 버전 TODO(이강석) |
+| Python | 3.11 이상 3.14 미만 (`pyproject.toml`), Pi 3.13.5 |
 | 추론 런타임 | TODO(YunJJ: 최종 모델 기준 패키지·버전) |
 | gcc | TODO(이강석: Pi 조회) |
 | wiringPi | 3.x |
@@ -438,9 +438,8 @@ gpio -v
 sudo usermod -aG dialout $USER
 
 # Python 환경 (저장소 루트)
-python3 -m venv .venv
-.venv/bin/pip install -e .
-.venv/bin/pip install -e '.[dev]'
+./setup.sh        # 실행만
+./setup.sh --ml   # 학습, check.sh 도구 포함
 ```
 
 ### 5.2 모델 파일

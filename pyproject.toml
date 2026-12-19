@@ -1,12 +1,13 @@
 [project]
 name = "shadowless-ai"
 version = "0.1.0"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "numpy",
-    "opencv-python-headless",
+    "opencv-python",
     "onnxruntime",
     "ultralytics",
+    "ncnn",
     "mediapipe",
     "ai-edge-litert",
 ]
@@ -15,6 +16,7 @@ dependencies = [
 train = [
     "torch",
     "timm",
+    "onnx",
 ]
 dev = [
     "ruff",
