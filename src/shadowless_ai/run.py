@@ -201,7 +201,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help="Stage-1 YOLO detector path (omit or 'none' for standalone MediaPipe .task)")
     parser.add_argument("--pose", type=Path, required=True,
                         help="Stage-2 pose model (.onnx Joint-3D, .tflite/.task MediaPipe)")
-    parser.add_argument("--det-imgsz", type=int, default=256)
+    parser.add_argument("--det-imgsz", type=int, default=320)
     parser.add_argument("--det-conf", type=float, default=0.30)
     parser.add_argument("--det-threads", type=int, help="CPU NCNN threads for Stage-1 detector")
     parser.add_argument("--pose-imgsz", type=int, default=192)
@@ -210,8 +210,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument("--align", action="store_true", help="Rotate ONNX pose crop along wrist->middle-MCP")
     parser.add_argument("--smooth-rotation", action="store_true", help="Smooth aligned ROI angle only")
-    parser.add_argument("--det-interval", type=int, default=1,
-                        help="Run Stage-1 detector every N frames while Stage-2 ROI tracking holds (1=every frame)")
+    parser.add_argument("--det-interval", type=int, default=None,
+                        help="Run Stage-1 detector every N frames while Stage-2 ROI tracking holds (default 6 for ONNX, 1=every frame)")
     parser.add_argument("--mp-image", action="store_true",
                         help="Use stateless MediaPipe IMAGE mode instead of VIDEO ROI tracking")
 
@@ -242,6 +242,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--det-threads requires --detector")
     if args.smooth_rotation and not (args.detector is not None and suffix == ".onnx" and args.align):
         parser.error("--smooth-rotation requires --detector with an .onnx --pose and --align")
+    if args.det_interval is None:
+        args.det_interval = 6 if args.detector is not None and suffix == ".onnx" else 1
     if args.det_interval < 1:
         parser.error("--det-interval must be >= 1")
     if args.det_interval > 1 and not (args.detector is not None and suffix == ".onnx"):
