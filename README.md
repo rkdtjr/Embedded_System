@@ -20,7 +20,7 @@
 | Path | Description |
 |---|---|
 | [src/shadowless_ai](src/shadowless_ai/) | On-device hand tracking, post-processing, and observation sender (Python, Pi 5) |
-| [src/control](src/control/) | 4-axis kinematics, IK, trajectory planner, and 50Hz motor control daemon (C, wiringPi) |
+| [src/control](src/control/) | 4-axis kinematics, IK, trajectory planner, and 50Hz motor control process (C, wiringPi) |
 | [src/pico](src/pico/) | 4-axis servo & LED PWM firmware (Raspberry Pi Pico 2) |
 | [train](train/) | 3D hand pose and YOLO model training and HInt 80-case benchmarks |
 | [tests](tests/) | C (ASan/UBSan) and Python invariant tests |
@@ -80,7 +80,7 @@
 
 | 부품 | 수량 | 용도 |
 |---|---:|---|
-| Raspberry Pi 5 (8 GB) | 1 | 손 추적, 제어 데몬 실행 |
+| Raspberry Pi 5 (8 GB) | 1 | 손 추적, 제어 프로세스 실행 |
 | Raspberry Pi Camera Module 3 (IMX708) | 1 | 헤드 장착, 손 및 작업 영역 촬영 |
 | Raspberry Pi Pico 2 H | 1 | 시리얼 명령 수신, 서보·LED PWM 생성 |
 | MG996R | 2 | J1 베이스 Yaw, J2 팔 Pitch |
@@ -126,7 +126,7 @@
 - 무게추(동전 최대 18개)로 J2 부하 감소
 - build123d 코드(`cad_lamp.py`)로 부품 생성 및 간섭 검사
   - 출력 부품 13개, Solid PLA 기준 약 782 g
-- 관절 속도 최대 45 °/s (C 데몬, Pico 양쪽에서 제한)
+- 관절 속도 최대 45 °/s (C 제어 프로세스, Pico 양쪽에서 제한)
 
 #### 전원 예산
 
@@ -401,7 +401,7 @@ send_logical_angles(logical_deg);
 
 - 패킷 300 ms 미수신 시 관측 없음으로 처리, HOLD 전환
 - 촬영 후 0.3 s 이상 경과한 프레임은 Python에서 `valid=0`으로 전송
-- C 데몬 실행 후 소켓 생성. Python 선실행 시에도 송신 실패를 무시하여 정상 동작
+- C 제어 프로세스 실행 후 소켓 생성. Python 선실행 시에도 송신 실패를 무시하여 정상 동작
 - SIGINT/SIGTERM 수신 시 `g_running = 0`, 스레드 종료 후 홈 자세와 `L,0` 1회 전송
   - 홈 복귀 속도는 Pico 속도 제한 45 °/s를 따름
 
@@ -446,7 +446,7 @@ sudo usermod -aG dialout $USER
 2. 보드 매니저에서 Raspberry Pi Pico/RP2040/RP2350 (Earle Philhower) 설치 후 Raspberry Pi Pico 2 선택
 3. BOOTSEL을 누른 상태로 USB 연결 후 `src/pico/shadowless_pico.ino` 업로드
 4. 시리얼 모니터 115200 bps에서 `READY` 확인 후 축별 시험
-5. 시험 후 시리얼 모니터 종료 (C 데몬과 포트 동시 사용 불가)
+5. 시험 후 시리얼 모니터 종료 (C 제어 프로세스와 포트 동시 사용 불가)
 
 | 명령 | 결과 |
 |---|---|
@@ -473,9 +473,9 @@ cd ../..
 1. 서보 전원 차단 상태에서 배선 및 공통 GND 확인
 2. Pico를 Pi 5 USB에 연결
 3. 서보 전원 인가
-4. C 데몬 실행
+4. C 제어 프로세스 실행
 5. Python 런타임 실행
-6. C 데몬에서 Ctrl+C로 종료, 홈 자세 복귀 및 LED 소등
+6. C 제어 프로세스에서 Ctrl+C로 종료, 홈 자세 복귀 및 LED 소등
 
 ```bash
 # 터미널 1
