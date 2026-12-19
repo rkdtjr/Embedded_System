@@ -437,14 +437,9 @@ sudo usermod -aG dialout $USER
 ### 5.2 모델 파일
 
 - `demo.sh` 기본 모델 경로 (저장소 미포함) TODO(YunJJ: 모델 파일 받는 방법)
-  - 검출기: `runs/simcc_pose/cropfix_1215/best_256_ncnn_model`
-  - 관절 모델: `runs/simcc_pose/joint_query3_1217/model/best_3d.onnx`
-- `./demo.sh --mp` 사용 시 MediaPipe 모델
-
-```bash
-mkdir -p data/models
-wget -O data/models/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
-```
+  - 검출기: `models/hand_detector_256_ncnn_model`
+  - 관절 모델: `models/hand_pose_3d_192.onnx`
+- `./demo.sh --mp` 사용 시 MediaPipe 모델: `./setup.sh`가 `data/models/`에 다운로드
 
 ### 5.3 Pico 펌웨어
 
