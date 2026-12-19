@@ -56,7 +56,7 @@
 |---|---|---|
 | 구동부 | 베이스 스텝 모터 + 전용 드라이버, 나머지 3축 서보를 PCA9685로 PWM 출력 | MG996R 2개, SG90 2개를 Pico가 직접 PWM 제어. 서보는 외부 전원 사용 |
 | 장치 연결 | 카메라–Pi 5 USB, Pi 5–MCU UART | 카메라–Pi 5 CSI, Pi 5–Pico USB 시리얼 |
-| 손 인식 | 왼손, 오른손 동시 지원 | 한 번에 한 손만 추적 (`num_hands=1`) |
+| 손 인식 | 왼손, 오른손 동시 지원 | 한 번에 한 손만 추적 |
 | IPC 및 제어 | Python이 손 정보 전달, C가 조명 목표 위치 계산 | Python이 작업점·거리·조명축 계산 후 Unix 소켓으로 전달, C가 4축 각도 계산 |
 | LED 밝기 | 손 위치와 자세에 따른 동적 밝기 조절 | 고정 밝기, 종료 시 소등 |
 
@@ -175,11 +175,10 @@ TODO(YunJJ: 최종 모델 작성)
   - 결과발표 9쪽: Stage 1 YOLO11n-pose 기반 손 영역 검출(가림·부분 손, 손바닥 정렬각, ROI 추적·주기적 재검출),
     Stage 2 MobileNetV4 + Transformer Decoder 3D 관절 추정(21점, 2D·가시성·손목 기준 xyz), NCNN + ONNX Runtime,
     후처리 골격 길이 비율·One Euro Filter
-  - MediaPipe Hand Landmarker 단독 경로: 손바닥 검출 192×192 + 랜드마크 224×224, RunningMode.IMAGE, num_hands=1
+  - 비교 대상 MediaPipe Hand Landmarker: 손바닥 검출 192×192 + 랜드마크 224×224, num_hands=1
   - 공통 처리: 640×360 입력, 촬영 후 0.3 s 이상 프레임 제거, 최대 5프레임 이전 검출값 유지
   - HInt VAL 손끝 PCK@0.05(%): MediaPipe New Days 18.49 / EPIC 19.14 / 근접 25% 5.33 / 가장자리 65% 5.66,
     자체 SimCC(정렬) 6.07 / 11.47 / 52.53 / 55.97
-  - 시도 후 제외: YOLO11n + FPN SimCC 192(실물 6차 시험 관절 한계 도달, 깊이 출력 없음), RTMPose-Hand, kp6 등
   - 성능 비교는 3.5절 표
 -->
 
@@ -201,7 +200,7 @@ TODO(YunJJ: 시도한 모델, 비교 결과, 최종 선택 이유)
 \mathbf{u} = \frac{P_5 - P_{17}}{\lVert P_5 - P_{17} \rVert}, \qquad \mathbf{v} = \frac{P_2 - P_{17}}{\lVert P_2 - P_{17} \rVert}, \qquad \mathbf{a} = \frac{\mathbf{u} + \mathbf{v}}{\lVert \mathbf{u} + \mathbf{v} \rVert}
 ```
 
-- $`P_k`$: MediaPipe 형식 손 관절 $`k`$번 점 (World 좌표)
+- $`P_k`$: 손 관절 21점 중 $`k`$번 점 (World 좌표)
 - 조명축 $`\mathbf{a}`$는 엄지·검지 쪽에서 조명이 들어오도록 받침·팔 자세 결정에 사용
 - 손바닥 잘림: 손목과 손가락 뿌리 5점(0, 5, 9, 13, 17) 중 화면 안 점이 4개 미만이면 잘림으로 판단
 
@@ -425,7 +424,7 @@ send_logical_angles(logical_deg);
 
 - Raspberry Pi OS (Debian 13 trixie)
 - 카메라 설정 TODO(YunJJ: 실제 설정 방법)
-- `picamera2` 설치 방식 TODO(YunJJ: 시스템 패키지 사용 여부)
+- `picamera2`: Raspberry Pi OS 시스템 패키지(`python3-picamera2`) 사용. `setup.sh`가 시스템 패키지를 포함한 가상환경 생성
 
 ```bash
 # wiringPi 3.x
@@ -444,10 +443,9 @@ sudo usermod -aG dialout $USER
 
 ### 5.2 모델 파일
 
-- `demo.sh` 기본 모델 경로 (저장소 미포함) TODO(YunJJ: 모델 파일 받는 방법)
-  - 검출기: `models/hand_detector_256_ncnn_model`
+- `models/`에 자체 모델 파일 복사 (저장소 미포함) TODO(YunJJ: 모델 파일 받는 방법)
+  - 검출기: `models/hand_detector_256_ncnn_model/`
   - 관절 모델: `models/hand_pose_3d_192.onnx`
-- `./demo.sh --mp` 사용 시 MediaPipe 모델: `./setup.sh`가 `data/models/`에 다운로드
 
 ### 5.3 Pico 펌웨어
 
@@ -475,7 +473,7 @@ cd ../..
 ```
 
 - `check.sh`: Ruff, Pyright, C 엄격 컴파일, clang 정적 분석, C 시험(ASan, UBSan), Python 시험
-- C 제어 시험 `tests/test_control.c` 통과 확인 (2026-12-18, Windows MinGW gcc 6.3, sanitizer 미적용)
+- C 제어 시험 `tests/test_control.c` 통과 확인 (Windows MinGW gcc 6.3, sanitizer 미적용)
 
 ### 5.5 실행 순서
 
@@ -491,8 +489,7 @@ cd ../..
 ./src/control/shadowless_ctrl /dev/ttyACM0 --target-dist-mm 320 --max-speed-deg-s 45 --camera-yaw-deg 180
 
 # 터미널 2
-./demo.sh          # 자체 모델 (YOLO 검출기 NCNN + 3D 관절 모델 ONNX)
-./demo.sh --mp     # MediaPipe Hand Landmarker
+./demo.sh          # 자체 모델 (검출기 NCNN + 3D 관절 모델 ONNX)
 ```
 
 - 선택 옵션: `--tolerance-mm`, `--perf-log`, `--source webcam`, `--hand-scale`
