@@ -237,29 +237,12 @@ d = \frac{f}{\mathrm{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \right)}, 
 
 ### 3.5 실측 성능
 
-12월 17일 Raspberry Pi 5 측정 결과다. 당시 자체 모델은 YOLO11n-pose 320과 JointQueryPose를 사용하고 추적 중 6프레임마다 재검출했다.
-
 | 지표 | 모델 | P50 | P75 | P95 |
 |---|---|---:|---:|---:|
 | Latency (ms) | 자체 모델 | 38.5 | 44.2 | 72.5 |
 | | MediaPipe | 41.3 | 45.6 | 49.5 |
 | 초 당 프레임 (FPS) | 자체 모델 | 32.0 | 30.4 | 15.3 |
 | | MediaPipe | 27.5 | 27.2 | 25.6 |
-
-- 처음 3프레임을 제외한 구간은 자체 모델 17.9초(유효 490/490), MediaPipe VIDEO 20.3초(유효 522/549)다. 유효 여부는 제어 입력 기준이며 실제 손 등장 여부와 촬영 해상도는 CSV에 기록되지 않았다.
-- 지연 시간은 유효 프레임의 촬영부터 서보 명령 송신까지 측정했다. FPS는 전체 프레임 간격(ms)의 각 백분위로 1,000을 나눈 값이다. 따라서 P95 열은 프레임 간격이 긴 경우의 처리율을 나타낸다.
-- 제안서 성능 목표 TODO(팀 전체)
-- MediaPipe는 P50 기준 자체 모델보다 느리지만 P95 지연 시간 49.5 ms로 편차가 작음
-- 현재 기본 구성에서 로그를 수집하려면 두 터미널에서 다음 명령을 각각 실행한다.
-
-```bash
-./src/control/shadowless_ctrl /dev/ttyACM0 --perf-log ctrl_perf.csv
-./demo.sh --headless --perf-log vision_perf.csv
-```
-
-- Python과 C가 동일한 `CLOCK_MONOTONIC` 사용
-  - `cam_to_rx_ms`: 촬영부터 C 수신까지, `cam_to_action_ms`: 촬영부터 서보 명령 송신까지
-  - 서보 실제 구동 시간은 미포함
 
 ---
 
