@@ -156,7 +156,7 @@
 | 추론 런타임 | TODO(YunJJ: 최종 모델 기준 패키지·버전) |
 | gcc | TODO(이강석: Pi 조회) |
 | wiringPi | 3.x |
-| Arduino IDE + arduino-pico | TODO(YunJJ) |
+| Pico 빌드·업로드 | arduino-cli, arduino-pico 6.5.0, picotool 2.1.1 |
 | build123d | 0.13.0 |
 | MuJoCo | 4.0.1 |
 | 정적 검사 | Ruff, Pyright, clang `--analyze` |
