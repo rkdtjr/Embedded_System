@@ -153,10 +153,10 @@
 |---|---|
 | Raspberry Pi OS | Debian 13 trixie |
 | Python | 3.11 이상 3.14 미만 (`pyproject.toml`), Pi 3.13.5 |
-| 추론 런타임 | Ultralytics · NCNN · ONNX Runtime (기본), MediaPipe (성능 비교용). 버전은 5.1절에서 확인 |
+| 추론 런타임 | Ultralytics · NCNN · ONNX Runtime (기본), MediaPipe (성능 비교용) |
 | gcc | TODO(이강석: Pi 조회) |
 | wiringPi | 3.x |
-| Pico 빌드·업로드 | arduino-cli, arduino-pico 6.5.0, picotool 2.1.1 |
+| Pico 빌드·업로드 | Arduino CLI 1.6.1, Arduino-Pico 6.5.0, USB BOOTSEL (UF2) |
 | build123d | 0.13.0 |
 | MuJoCo | 4.0.1 |
 | 정적 검사 | Ruff, Pyright, clang `--analyze` |
@@ -409,96 +409,53 @@ send_logical_angles(logical_deg);
 
 ## 5. 빌드 및 실행 방법
 
-### 5.1 사전 준비
+### 5.1 설치 및 빌드
 
-- Raspberry Pi OS (Debian 13 trixie)
-- 기본 입력은 Pi 카메라(`--source picam --width 640 --height 360`)다. USB 웹캠은 `--source webcam --camera-index 0`으로 선택한다.
-- Pi 카메라는 Raspberry Pi OS 시스템 패키지를 사용한다. 최초 `./setup.sh` 실행 전에 `sudo apt install python3-picamera2`로 준비한다. 시스템 Python에서 `picamera2`를 불러올 수 있으면 설치 스크립트가 새 가상환경에 시스템 패키지를 연결한다. 기존 가상환경은 자동으로 변경되지 않는다.
+Raspberry Pi 5에서 Raspberry Pi OS 64비트(Trixie)와 Pi 카메라를 사용한다. 추론 모델은 저장소에 포함되어 있다.
 
 ```bash
-# wiringPi 3.x
-git clone https://github.com/WiringPi/WiringPi.git
-cd WiringPi && ./build debian
-sudo apt install ./wiringpi_*.deb
-gpio -v
-
-# 시리얼 권한, 재로그인 필요
-sudo usermod -aG dialout $USER
-
-# Python 환경 (저장소 루트)
-./setup.sh        # 실행만
-./setup.sh --ml   # 학습, check.sh 도구 포함
-
-# Pi에 설치된 런타임 버전 확인 (pyproject.toml에서 버전 미고정)
-.venv/bin/python -m pip show ultralytics ncnn onnxruntime mediapipe
+cd ~
+sudo apt update
+sudo apt install -y git
+git clone https://github.com/rkdtjr/Embedded_System.git
+cd Embedded_System
+./setup.sh && ./build.sh
 ```
 
-### 5.2 모델 파일
+`setup.sh`는 시스템 패키지와 Python 환경, Arduino CLI를 설치한다. `build.sh`는 C 제어기와 Pico 2 펌웨어를 빌드한다. 시리얼 권한을 새로 부여한 경우 로그아웃 후 다시 로그인한다.
 
-저장소에 두 모델이 포함되어 있어 `git clone`과 `./setup.sh`를 마치면 별도 모델 다운로드 없이 `./demo.sh`를 실행할 수 있다.
+### 5.2 Pico 2 펌웨어 업로드
 
-- YOLO11n-pose 검출기: `models/hand_detector_320_ncnn_model/` 안에 `model.ncnn.param`, `model.ncnn.bin`, `metadata.yaml`
-- 3D 손 관절 추정 모델: `models/hand_pose_3d_192.onnx`
-
-### 5.3 Pico 펌웨어
-
-1. Arduino IDE 추가 보드 관리자 URL에 `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json` 추가
-2. 보드 매니저에서 Raspberry Pi Pico/RP2040/RP2350 (Earle Philhower) 설치 후 Raspberry Pi Pico 2 선택
-3. BOOTSEL을 누른 상태로 USB 연결 후 `src/pico/shadowless_pico.ino` 업로드
-4. 시리얼 모니터 115200 bps에서 `READY` 확인 후 축별 시험
-5. 시험 후 시리얼 모니터 종료 (C 제어 프로세스와 포트 동시 사용 불가)
-
-| 명령 | 결과 |
-|---|---|
-| `S,1200,900,900,900` | J1만 120° |
-| `S,900,1200,900,900` | J2만 120° |
-| `S,900,900,1200,900` | J4만 120° |
-| `S,900,900,900,1200` | J3만 120° |
-| `S,900,900,900,900` | 전 축 90° |
-
-### 5.4 빌드 및 검사
+서보 전원을 끈 상태에서 BOOTSEL 버튼을 누른 채 Pico 2를 USB로 연결한다. `RP2350` 드라이브가 마운트되면 실행한다.
 
 ```bash
-cd src/control
-gcc -O2 -Wall -o shadowless_ctrl shadowless_ctrl.c shadowless_control.c -lwiringPi -lpthread -lm
-cd ../..
-./check.sh
+cd ~/Embedded_System
+./flash.sh
 ```
 
-- `check.sh`: Ruff, Pyright, C 엄격 컴파일, clang 정적 분석, C 시험(ASan, UBSan), Python 시험
-- C 제어 시험 `tests/test_control.c` 통과 확인 (Windows MinGW gcc 6.3, sanitizer 미적용)
+### 5.3 실행 및 종료
 
-### 5.5 실행 순서
+배선과 공통 GND를 확인하고 Pico 2가 재부팅되어 `/dev/ttyACM0`으로 연결되면 서보 전원을 켠다.
 
-1. 서보 전원 차단 상태에서 배선 및 공통 GND 확인
-2. Pico를 Pi 5 USB에 연결
-3. 서보 전원 인가
-4. C 제어 프로세스 실행
-5. Python 런타임 실행
-6. C 제어 프로세스에서 Ctrl+C로 종료, 홈 자세 복귀 및 LED 소등
+**터미널 1 — 제어기**
 
 ```bash
-# 터미널 1
-./src/control/shadowless_ctrl /dev/ttyACM0 --target-dist-mm 320 --max-speed-deg-s 45 --camera-yaw-deg 180
-
-# 터미널 2
-./demo.sh          # 자체 모델 (검출기 NCNN + 3D 관절 모델 ONNX)
+cd ~/Embedded_System
+./src/control/shadowless_ctrl
 ```
 
-- 선택 옵션: `--tolerance-mm`, `--perf-log`, `--source webcam`, `--hand-scale`
-- `demo.sh`: `PYTHONPATH`, `DISPLAY` 설정 후 `shadowless_ai.run` 실행. 뒤에 붙인 옵션은 `run.py`로 그대로 전달
-
-### 5.6 시뮬레이터
-
-- MuJoCo 램프 모델에 main C 제어기(`shadowless_control.c`)를 수정 없이 연결하여 하드웨어 없이 동작 확인
-- 저장소: [Embedded_MuJoCo](https://github.com/rkdtjr/Embedded_MuJoCo)
+**터미널 2 — 손 추적**
 
 ```bash
-git clone https://github.com/rkdtjr/Embedded_MuJoCo.git && cd Embedded_MuJoCo
-pip install -r requirements.txt
-cd sl_bridge && gcc -std=gnu99 -O2 -o sim_bridge sim_bridge.c shadowless_control.c -lm && cd ..
-python demo/demo_follow_app.py --cad
+cd ~/Embedded_System
+./demo.sh
 ```
+
+종료할 때는 터미널 1에서 `Ctrl+C`를 누른다. 홈 자세 복귀와 LED 소등을 확인한 뒤 터미널 2에서 `Ctrl+C`를 누른다.
+
+### 5.4 시뮬레이터
+
+실물 하드웨어 없이 제어기를 실행하는 방법은 [Embedded_MuJoCo](https://github.com/rkdtjr/Embedded_MuJoCo)를 참고한다.
 
 ---
 
