@@ -90,7 +90,6 @@
 | 전해 커패시터 1000 µF | 1 | 서보 구동 시 전원 전압 변동 완화 |
 | USB-C 어댑터 | 1 | Pi 5 전원 |
 
-- 보드 표기는 결과발표 기준. 펌웨어 주석은 Raspberry Pi Pico(arduino-pico)로 되어 있어 실물 확인 필요 TODO(이강석: 보드 사진)
 
 | 연결 | 방식 | 사양 |
 |---|---|---|
@@ -152,7 +151,7 @@
 
 | 항목 | 버전 |
 |---|---|
-| Raspberry Pi OS / 커널 | Raspberry Pi OS (Debian 13 trixie), 커널 TODO(이강석: Pi 조회) |
+| Raspberry Pi OS | Debian 13 trixie |
 | Python | 3.11 이상 3.14 미만 (`pyproject.toml`), Pi 3.13.5 |
 | 추론 런타임 | TODO(YunJJ: 최종 모델 기준 패키지·버전) |
 | gcc | TODO(이강석: Pi 조회) |
@@ -194,24 +193,32 @@ TODO(YunJJ: 시도한 모델, 비교 결과, 최종 선택 이유)
 
 작업점과 조명축
 
-$$\mathbf{T} = \frac{P_4 + P_8}{2}$$
+```math
+\mathbf{T} = \frac{P_4 + P_8}{2}
+```
 
-$$\mathbf{u} = \frac{P_5 - P_{17}}{\lVert P_5 - P_{17} \rVert}, \qquad \mathbf{v} = \frac{P_2 - P_{17}}{\lVert P_2 - P_{17} \rVert}, \qquad \mathbf{a} = \frac{\mathbf{u} + \mathbf{v}}{\lVert \mathbf{u} + \mathbf{v} \rVert}$$
+```math
+\mathbf{u} = \frac{P_5 - P_{17}}{\lVert P_5 - P_{17} \rVert}, \qquad \mathbf{v} = \frac{P_2 - P_{17}}{\lVert P_2 - P_{17} \rVert}, \qquad \mathbf{a} = \frac{\mathbf{u} + \mathbf{v}}{\lVert \mathbf{u} + \mathbf{v} \rVert}
+```
 
-- $P_k$: MediaPipe 형식 손 관절 $k$번 점 (World 좌표)
-- 조명축 $\mathbf{a}$는 엄지·검지 쪽에서 조명이 들어오도록 받침·팔 자세 결정에 사용
+- $`P_k`$: MediaPipe 형식 손 관절 $`k`$번 점 (World 좌표)
+- 조명축 $`\mathbf{a}`$는 엄지·검지 쪽에서 조명이 들어오도록 받침·팔 자세 결정에 사용
 - 손바닥 잘림: 손목과 손가락 뿌리 5점(0, 5, 9, 13, 17) 중 화면 안 점이 4개 미만이면 잘림으로 판단
 
 손까지 거리
 
-$$f = \frac{h}{2\tan(\theta_v / 2)} \approx 481.4\ \text{px} \qquad (h = 360\ \text{px},\ \theta_v = 41^\circ)$$
+```math
+f = \frac{h}{2\tan(\theta_v / 2)} \approx 481.4\ \text{px} \qquad (h = 360\ \text{px},\ \theta_v = 41^\circ)
+```
 
-$$d = \frac{f}{\operatorname{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \right)}, \qquad c_i = \frac{\lVert \mathbf{p}_{i,xy} \rVert}{\lVert \mathbf{p}_i \rVert}$$
+```math
+d = \frac{f}{\mathrm{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \right)}, \qquad c_i = \frac{\lVert \mathbf{p}_{i,xy} \rVert}{\lVert \mathbf{p}_i \rVert}
+```
 
-- $\ell_i$: 손바닥 구간 $i$의 화면 길이 (px)
-- $L_i$: 평균 손 치수 기준 길이. 0–9 95 mm, 5–17 75 mm, 0–5 96 mm, 0–17 90 mm
-- $s$: 손 크기 배율 `--hand-scale` (기본 1.0)
-- $c_i$: World 좌표 구간 벡터 $\mathbf{p}_i$의 기울기 보정 계수
+- $`\ell_i`$: 손바닥 구간 $`i`$의 화면 길이 (px)
+- $`L_i`$: 평균 손 치수 기준 길이. 0–9 95 mm, 5–17 75 mm, 0–5 96 mm, 0–17 90 mm
+- $`s`$: 손 크기 배율 `--hand-scale` (기본 1.0)
+- $`c_i`$: World 좌표 구간 벡터 $`\mathbf{p}_i`$의 기울기 보정 계수
 - 보정 길이 25 mm 미만 또는 화면 길이 8 px 미만 구간 제외, 유효 구간 2개 이상일 때만 출력
 
 ### 3.4 추론 결과에 따른 구동 규칙
@@ -443,7 +450,7 @@ sudo usermod -aG dialout $USER
 ### 5.3 Pico 펌웨어
 
 1. Arduino IDE 추가 보드 관리자 URL에 `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json` 추가
-2. 보드 매니저에서 Raspberry Pi Pico/RP2040 (Earle Philhower) 설치 후 보드 선택 TODO(윤종주: Pico 2 H 사용 시 보드 선택 항목)
+2. 보드 매니저에서 Raspberry Pi Pico/RP2040/RP2350 (Earle Philhower) 설치 후 Raspberry Pi Pico 2 선택
 3. BOOTSEL을 누른 상태로 USB 연결 후 `src/pico/shadowless_pico.ino` 업로드
 4. 시리얼 모니터 115200 bps에서 `READY` 확인 후 축별 시험
 5. 시험 후 시리얼 모니터 종료 (C 데몬과 포트 동시 사용 불가)
@@ -533,13 +540,13 @@ python demo/demo_follow_app.py --cad
 
 손 인식 정확도
 
-- YOLO11n + FPN SimCC 경로 실물 시험에서 작업점이 화면 가장자리로 반복 이동, 관절 한계 도달 (12-16, 6차)
+- YOLO11n + FPN SimCC 경로 실물 시험에서 작업점이 화면 가장자리로 반복 이동, 관절 한계 도달
   - 원인 미확정
-  - MediaPipe 기반 경로로 변경 (`ac09b94`)
+  - MediaPipe 기반 경로로 변경
 - 손 모양 변화와 근거리 오검출로 거리 추정값 급변
-  - 5개 중앙값 필터, Shrink Lock(0.3 s 내 0.55배, 2 s 유지), 역거리 EMA 0.3 적용 (`301c6ef`, `81b91bc`)
+  - 5개 중앙값 필터, Shrink Lock(0.3 s 내 0.55배, 2 s 유지), 역거리 EMA 0.3 적용
 - 1~4프레임 단위 손 미검출
-  - Python에서 최대 5프레임 이전 검출값 유지, C에서 0.4 s 이탈 유지 (`f1e4d2e`)
+  - Python에서 최대 5프레임 이전 검출값 유지, C에서 0.4 s 이탈 유지
 
 처리 지연
 
@@ -548,12 +555,12 @@ python demo/demo_follow_app.py --cad
 
 하드웨어 및 기구
 
-- 동봉 플라스틱 혼에 M3 나사 체결 불가, J2 혼 나사 조립 곤란 (12-05 ~ 12-08)
+- 동봉 플라스틱 혼에 M3 나사 체결 불가, J2 혼 나사 조립 곤란
   - 금속 혼(25T) 적용, J2 브래킷 홈·벽 두께 수정, 조립 순서 변경
-- J1 흔들림 발생 (12-11)
+- J1 흔들림 발생
   - 4.8 mm 스페이서 사용 시 턴테이블이 서보 혼에만 지지됨
-  - 4.3 mm 스페이서로 교체하여 턴테이블을 슬라이딩 링에 지지 (12-15)
-- LED 기판 뒷면 납땜(약 2.5 mm)으로 어댑터 장착 불가 (12-17)
+  - 4.3 mm 스페이서로 교체하여 턴테이블을 슬라이딩 링에 지지
+- LED 기판 뒷면 납땜(약 2.5 mm)으로 어댑터 장착 불가
   - 어댑터 상단 턱 제거, 뒷면 공간 3.5 mm로 재설계
 
 개발 일정
