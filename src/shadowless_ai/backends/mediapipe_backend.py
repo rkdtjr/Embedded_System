@@ -1,4 +1,5 @@
 from pathlib import Path
+import time
 
 import mediapipe as mp
 import numpy as np
@@ -17,11 +18,19 @@ class MediaPipeHandBackend:
         num_hands: int = 1,
         min_detection_confidence: float = 0.5,
         min_presence_confidence: float = 0.5,
+        video_mode: bool = True,
     ) -> None:
         self.name = name
+        self._video_mode = video_mode
+        self._last_ts_ms = 0
+        running_mode = (
+            mp.tasks.vision.RunningMode.VIDEO
+            if video_mode
+            else mp.tasks.vision.RunningMode.IMAGE
+        )
         options = mp.tasks.vision.HandLandmarkerOptions(
             base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
-            running_mode=mp.tasks.vision.RunningMode.IMAGE,
+            running_mode=running_mode,
             num_hands=num_hands,
             min_hand_detection_confidence=min_detection_confidence,
             min_hand_presence_confidence=min_presence_confidence,
@@ -32,7 +41,12 @@ class MediaPipeHandBackend:
     def detect(self, frame_rgb: np.ndarray) -> list[HandDetection]:
         h, w = frame_rgb.shape[:2]
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(frame_rgb))
-        result = self._detector.detect(mp_image)
+        if self._video_mode:
+            ts_ms = max(self._last_ts_ms + 1, int(time.monotonic() * 1000.0))
+            self._last_ts_ms = ts_ms
+            result = self._detector.detect_for_video(mp_image, ts_ms)
+        else:
+            result = self._detector.detect(mp_image)
         if not result.hand_landmarks:
             return []
 

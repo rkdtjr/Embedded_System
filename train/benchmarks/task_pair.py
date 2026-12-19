@@ -20,7 +20,7 @@ GRIPS = Path(__file__).with_name('hint_grips.txt')
 def model(name):
     opts = ['--det-conf', '0.30', '--pose-conf', '0.30']
     if name == 'MP':
-        opts += ['--pose', 'data/models/hand_landmarker.task']
+        opts += ['--pose', 'data/models/hand_landmarker.task', '--mp-image']
     else:
         if '::' in name:
             det_path, pose_spec = name.split('::', 1)

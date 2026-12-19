@@ -31,6 +31,21 @@ HAND_CONNECTIONS = [
 ]
 
 
+def _clean_mode_label(det: HandDetection | None, backend_name: str) -> str:
+    if det is None:
+        return "--"
+    tag = (det.source_tag or "").strip()
+    if not tag:
+        return "MediaPipe" if backend_name == "mp" else backend_name.split("|")[0].strip()
+    if tag == "Joint-3D track":
+        return "Pose Track"
+    if tag == "Joint-3D":
+        return "Detect + Pose"
+    if "hold" in tag:
+        return "Hold"
+    return tag
+
+
 def draw_hud(
     frame_rgb: np.ndarray,
     det: HandDetection | None,
@@ -40,7 +55,6 @@ def draw_hud(
     backend_name: str,
     preview_flip: bool,
     *,
-    filter_on: bool = True,
     raw_dist_mm: float | None = None,
     palm_cropped: bool = False,
     axis_cam: np.ndarray | None = None,
@@ -49,41 +63,64 @@ def draw_hud(
 
     if det is not None:
         bx = det.bbox_xyxy.astype(int)
-        cv2.rectangle(frame, (bx[0], bx[1]), (bx[2], bx[3]), (255, 180, 0), 2)
+        cv2.rectangle(frame, (bx[0], bx[1]), (bx[2], bx[3]), (225, 185, 85), 1, cv2.LINE_AA)
         if det.landmarks_px is not None:
             pts = det.landmarks_px.astype(int)
             kconf = det.landmarks_conf
             vis = (kconf >= 0.5) if kconf is not None else np.ones(len(pts), dtype=bool)
             for s, e in HAND_CONNECTIONS:
                 if vis[s] and vis[e]:
-                    cv2.line(frame, tuple(pts[s]), tuple(pts[e]), (0, 255, 0), 2, cv2.LINE_AA)
+                    cv2.line(frame, tuple(pts[s]), tuple(pts[e]), (110, 220, 130), 2, cv2.LINE_AA)
                 elif vis[s] or vis[e]:
-                    cv2.line(frame, tuple(pts[s]), tuple(pts[e]), (120, 120, 120), 1, cv2.LINE_AA)
+                    cv2.line(frame, tuple(pts[s]), tuple(pts[e]), (155, 155, 155), 1, cv2.LINE_AA)
             for idx, pt in enumerate(pts):
                 if vis[idx]:
-                    cv2.circle(frame, tuple(pt), 4, (255, 100, 0), -1, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 3, (245, 245, 245), -1, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 3, (70, 150, 90), 1, cv2.LINE_AA)
 
     if tracking and target_xy is not None:
         tx, ty = int(round(float(target_xy[0]))), int(round(float(target_xy[1])))
-        cv2.circle(frame, (tx, ty), 10, (0, 0, 255), -1, cv2.LINE_AA)
-        cv2.circle(frame, (tx, ty), 15, (255, 255, 255), 2, cv2.LINE_AA)
+        cv2.circle(frame, (tx, ty), 6, (65, 85, 240), -1, cv2.LINE_AA)
+        cv2.circle(frame, (tx, ty), 11, (250, 250, 250), 1, cv2.LINE_AA)
         if axis_cam is not None:
-            tip = (tx + round(65 * float(axis_cam[0])), ty + round(65 * float(axis_cam[1])))
-            cv2.arrowedLine(frame, (tx, ty), tip, (255, 220, 10), 3, cv2.LINE_AA, tipLength=.25)
+            tip = (tx + round(60 * float(axis_cam[0])), ty + round(60 * float(axis_cam[1])))
+            cv2.arrowedLine(frame, (tx, ty), tip, (70, 210, 255), 2, cv2.LINE_AA, tipLength=0.25)
 
     if preview_flip:
         frame = cv2.flip(frame, 1)
 
-    state = "TRACKING" if tracking else "HOLD"
-    state_color = (0, 255, 0) if tracking else (0, 0, 255)
-    cv2.putText(frame, f"{state} | {fps:.1f} FPS | {backend_name}",
-                (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.65, state_color, 2)
-    mode_tag = det.source_tag if det is not None and det.source_tag else backend_name
-    dist_txt = "?" if raw_dist_mm is None else f"{raw_dist_mm:.0f}mm"
-    crop_txt = " cropped" if palm_cropped else ""
-    cv2.putText(frame, f"mode={mode_tag} | filter={'ON' if filter_on else 'OFF'} [f] | d~{dist_txt}{crop_txt}",
-                (12, 58), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 255, 180), 2)
-    return frame
+    h = frame.shape[0]
+    panel_w = 248
+    panel = np.full((h, panel_w, 3), (248, 249, 250), dtype=np.uint8)
+    cv2.line(panel, (0, 0), (0, h), (218, 222, 228), 1)
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    ink = (30, 34, 40)
+    muted = (128, 134, 145)
+    divider = (228, 232, 238)
+
+    state_txt = "TRACKING" if tracking else "HOLD"
+    state_dot = (75, 175, 65) if tracking else (65, 75, 220)
+    cv2.circle(panel, (24, 34), 6, state_dot, -1, cv2.LINE_AA)
+    cv2.putText(panel, state_txt, (40, 40), font, 0.62, ink, 2, cv2.LINE_AA)
+    cv2.line(panel, (20, 58), (panel_w - 20, 58), divider, 1)
+
+    dist_val = "--" if raw_dist_mm is None else f"{raw_dist_mm:.0f} mm" + (" (crop)" if palm_cropped else "")
+    tgt_val = "--" if not (tracking and target_xy is not None) else f"{int(round(float(target_xy[0])))}, {int(round(float(target_xy[1])))}"
+    rows: list[tuple[str, str]] = [
+        ("FPS", f"{fps:.1f}"),
+        ("MODE", _clean_mode_label(det, backend_name)),
+        ("DIST", dist_val),
+        ("TARGET", tgt_val),
+    ]
+    y = 104
+    for key, val in rows:
+        cv2.putText(panel, key, (20, y), font, 0.46, muted, 1, cv2.LINE_AA)
+        (vw, _), _ = cv2.getTextSize(val, font, 0.52, 1)
+        cv2.putText(panel, val, (panel_w - 20 - vw, y), font, 0.52, ink, 1, cv2.LINE_AA)
+        y += 46
+
+    return np.hstack((frame, panel))
 
 
 def build_camera(args: argparse.Namespace) -> CameraSource:
@@ -113,6 +150,7 @@ def build_backend(args: argparse.Namespace) -> HandDetectorBackend:
             name="mp",
             min_detection_confidence=args.det_conf,
             min_presence_confidence=args.pose_conf,
+            video_mode=not args.mp_image,
         )
     if suffix in (".tflite", ".task"):
         from shadowless_ai.backends.hybrid_backend import HybridYOLOMediaPipeBackend
@@ -174,6 +212,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--smooth-rotation", action="store_true", help="Smooth aligned ROI angle only")
     parser.add_argument("--det-interval", type=int, default=1,
                         help="Run Stage-1 detector every N frames while Stage-2 ROI tracking holds (1=every frame)")
+    parser.add_argument("--mp-image", action="store_true",
+                        help="Use stateless MediaPipe IMAGE mode instead of VIDEO ROI tracking")
 
     parser.add_argument("--hand-scale", type=float, default=1.0)
     parser.add_argument("--no-filter", action="store_true", help="Start without One Euro smoothing")
@@ -292,7 +332,6 @@ def main() -> None:
                     state = "TRACKING" if live else "HOLD"
                     print(f"[{state:<8}] fps={fps_ema:5.1f} valid={int(live)}")
             else:
-                filter_on = postproc is not None and postproc.smooth_enabled
                 vis = draw_hud(
                     frame_rgb,
                     det,
@@ -301,7 +340,6 @@ def main() -> None:
                     fps_ema,
                     backend.name,
                     args.preview_flip,
-                    filter_on=filter_on,
                     raw_dist_mm=raw_dist,
                     palm_cropped=cropped,
                     axis_cam=axis_cam,
