@@ -44,7 +44,7 @@
 
 ### 주요 기능
 
-- Raspberry Pi 5 온디바이스 손 추적: 손 관절 21점 검출 TODO(YunJJ: 모델명)
+- Raspberry Pi 5 온디바이스 손 추적: YOLO11n-pose와 Joint-3D로 손 관절 21점 추정
 - 관측값 계산: 작업점, 손까지 거리, 손바닥 잘림 여부, 조명축
 - 순기구학, 해석적 손목 IK, 받침·팔 자세 계획 기반 4축 각도 결정
   - 작업점까지 목표 거리 320 mm 유지
@@ -153,7 +153,7 @@
 |---|---|
 | Raspberry Pi OS | Debian 13 trixie |
 | Python | 3.11 이상 3.14 미만 (`pyproject.toml`), Pi 3.13.5 |
-| 추론 런타임 | TODO(YunJJ: 최종 모델 기준 패키지·버전) |
+| 추론 런타임 | Ultralytics · NCNN · ONNX Runtime (기본), MediaPipe (선택). 버전은 5.1절에서 확인 |
 | gcc | TODO(이강석: Pi 조회) |
 | wiringPi | 3.x |
 | Pico 빌드·업로드 | arduino-cli, arduino-pico 6.5.0, picotool 2.1.1 |
@@ -167,25 +167,20 @@
 
 ### 3.1 손 추적 모델
 
-TODO(YunJJ: 최종 모델 작성)
+Raspberry Pi 5에서 두 모델을 순서대로 실행한다. 기본 카메라 입력은 640×360이며, `demo.sh`는 각 모델에 CPU 스레드 2개씩을 지정한다.
 
-<!--
-  YunJJ 작성 부분. 3.1 모델 구성(입력·출력·런타임·실행 위치), 3.2 모델 비교 및 선택 이유
-  참고 자료 (팀 작업 기록, 12-17 결과발표)
-  - 결과발표 9쪽: Stage 1 YOLO11n-pose 기반 손 영역 검출(가림·부분 손, 손바닥 정렬각, ROI 추적·주기적 재검출),
-    Stage 2 MobileNetV4 + Transformer Decoder 3D 관절 추정(21점, 2D·가시성·손목 기준 xyz), NCNN + ONNX Runtime,
-    후처리 골격 길이 비율·One Euro Filter
-  - MediaPipe Hand Landmarker 단독 경로: 손바닥 검출 192×192 + 랜드마크 224×224, RunningMode.IMAGE, num_hands=1
-  - 공통 처리: 640×360 입력, 촬영 후 0.3 s 이상 프레임 제거, 최대 5프레임 이전 검출값 유지
-  - HInt VAL 손끝 PCK@0.05(%): MediaPipe New Days 18.49 / EPIC 19.14 / 근접 25% 5.33 / 가장자리 65% 5.66,
-    자체 SimCC(정렬) 6.07 / 11.47 / 52.53 / 55.97
-  - 시도 후 제외: YOLO11n + FPN SimCC 192(실물 6차 시험 관절 한계 도달, 깊이 출력 없음), RTMPose-Hand, kp6 등
-  - 성능 비교는 3.5절 표
--->
+| 단계 | 모델 및 런타임 | 입력 | 출력 |
+|---|---|---|---|
+| 손 검출 | YOLO11n-pose · NCNN | 320×320 | 손 영역과 정렬에 쓸 관절 위치 |
+| 관절 추정 | Joint-3D · ONNX Runtime | 회전 정렬한 손 영역 192×192 | 관절 21점의 2D 좌표, 가시성, 손목 기준 3D 좌표 |
+
+Joint-3D는 MobileNetV4로 특징을 추출하고 3층 Transformer 디코더로 각 관절의 위치를 추정한다. 기본 설정에서는 추적이 유지되는 동안 이전 관절 위치로 손 영역을 갱신하고 6프레임마다 다시 검출한다. 추적에 실패하면 즉시 재검출한다. 매 프레임 검출하려면 `./demo.sh --det-interval 1`을 사용한다.
 
 ### 3.2 모델 비교 및 선택
 
-TODO(YunJJ: 시도한 모델, 비교 결과, 최종 선택 이유)
+초기 YOLO11n + FPN SimCC 구성은 깊이 출력이 없었고, 실물 시험에서 작업점이 화면 가장자리로 이동해 로봇 팔이 관절 한계에 도달했다. 최종 구성에는 손의 3차원 자세를 추정하는 Joint-3D를 사용했다.
+
+비교용 MediaPipe Hand Landmarker는 `./demo.sh --mp`로 실행하며 기본 모드는 VIDEO다.
 
 ### 3.3 추론 결과 후처리
 
@@ -244,19 +239,20 @@ d = \frac{f}{\mathrm{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \right)}, 
 
 ### 3.5 실측 성능
 
-12-17 결과발표 측정값
+12월 17일 Raspberry Pi 5 측정 결과다. 당시 자체 모델은 YOLO11n-pose 320과 JointQueryPose를 사용하고 추적 중 6프레임마다 재검출했다.
 
 | 지표 | 모델 | P50 | P75 | P95 |
 |---|---|---:|---:|---:|
 | Latency (ms) | 자체 모델 | 38.5 | 44.2 | 72.5 |
 | | MediaPipe | 41.3 | 45.6 | 49.5 |
-| FPS | 자체 모델 | 32.0 | 30.4 | 15.3 |
+| 프레임 간격 백분위의 역수 (FPS) | 자체 모델 | 32.0 | 30.4 | 15.3 |
 | | MediaPipe | 27.5 | 27.2 | 25.6 |
 
-- 측정 장치, 해상도, 손 유무, 측정 시간, Latency 구간 정의 TODO(YunJJ)
+- 처음 3프레임을 제외한 구간은 자체 모델 17.9초(유효 490/490), MediaPipe VIDEO 20.3초(유효 522/549)다. 유효 여부는 제어 입력 기준이며 실제 손 등장 여부와 촬영 해상도는 CSV에 기록되지 않았다.
+- 지연 시간은 유효 프레임의 촬영부터 서보 명령 송신까지 측정했다. FPS는 전체 프레임 간격(ms)의 각 백분위로 1,000을 나눈 값이다. 따라서 P95 열은 프레임 간격이 긴 경우의 처리율을 나타낸다.
 - 제안서 성능 목표 TODO(팀 전체)
-- MediaPipe는 P50 기준 자체 모델보다 느리지만 P95 Latency 49.5 ms, FPS 25.6으로 편차가 작음
-- 측정 방법: C 데몬과 Python 런타임의 `--perf-log`
+- MediaPipe는 P50 기준 자체 모델보다 느리지만 P95 지연 시간 49.5 ms로 편차가 작음
+- 현재 기본 구성에서 로그를 수집하려면 두 터미널에서 다음 명령을 각각 실행한다.
 
 ```bash
 ./src/control/shadowless_ctrl /dev/ttyACM0 --perf-log ctrl_perf.csv
@@ -424,8 +420,8 @@ send_logical_angles(logical_deg);
 ### 5.1 사전 준비
 
 - Raspberry Pi OS (Debian 13 trixie)
-- 카메라 설정 TODO(YunJJ: 실제 설정 방법)
-- `picamera2` 설치 방식 TODO(YunJJ: 시스템 패키지 사용 여부)
+- 기본 입력은 Pi 카메라(`--source picam --width 640 --height 360`)다. USB 웹캠은 `--source webcam --camera-index 0`으로 선택한다.
+- Pi 카메라는 최초 `./setup.sh` 실행 전에 `sudo apt install python3-picamera2`로 준비한다. 시스템 Python에서 `picamera2`를 불러올 수 있으면 설치 스크립트가 새 가상환경에 시스템 패키지를 연결한다. 기존 가상환경은 자동으로 변경되지 않는다.
 
 ```bash
 # wiringPi 3.x
@@ -440,12 +436,15 @@ sudo usermod -aG dialout $USER
 # Python 환경 (저장소 루트)
 ./setup.sh        # 실행만
 ./setup.sh --ml   # 학습, check.sh 도구 포함
+
+# Pi에 설치된 런타임 버전 확인 (pyproject.toml에서 버전 미고정)
+.venv/bin/python -m pip show ultralytics ncnn onnxruntime mediapipe
 ```
 
 ### 5.2 모델 파일
 
-- `demo.sh` 기본 모델 경로 (저장소 미포함) TODO(YunJJ: 모델 파일 받는 방법)
-  - 검출기: `models/hand_detector_256_ncnn_model`
+- 기본 모델은 저장소에 포함되지 않는다. 별도로 받은 파일을 아래 경로에 배치한다. 파일이 없으면 `./demo.sh --mp`로 실행할 수 있다.
+  - 검출기: `models/hand_detector_320_ncnn_model/` 안에 `model.ncnn.param`, `model.ncnn.bin`, `metadata.yaml`
   - 관절 모델: `models/hand_pose_3d_192.onnx`
 - `./demo.sh --mp` 사용 시 MediaPipe 모델: `./setup.sh`가 `data/models/`에 다운로드
 

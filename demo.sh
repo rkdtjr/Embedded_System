@@ -4,8 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 model=(
-  --detector models/hand_detector_256_ncnn_model
+  --detector models/hand_detector_320_ncnn_model
   --pose models/hand_pose_3d_192.onnx
+  --det-imgsz 320 --det-interval 6
   --det-threads 2 --pose-threads 2 --align --smooth-rotation
 )
 args=()
@@ -23,7 +24,7 @@ if [[ " $* " == *" --mp "* ]]; then
     exit 1
   fi
 elif [[ " $* " != *" --pose "* && ! -e models/hand_pose_3d_192.onnx ]]; then
-  echo "Models missing: copy hand_detector_256_ncnn_model/ and hand_pose_3d_192.onnx into models/, or use --mp." >&2
+  echo "Models missing: copy hand_detector_320_ncnn_model/ and hand_pose_3d_192.onnx into models/, or use --mp." >&2
   exit 1
 fi
 
