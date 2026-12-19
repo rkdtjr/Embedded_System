@@ -22,7 +22,7 @@
 | [src/shadowless_ai](src/shadowless_ai/) | On-device hand tracking, post-processing, and observation sender (Python, Pi 5) |
 | [src/control](src/control/) | 4-axis kinematics, IK, trajectory planner, and 50Hz motor control daemon (C, wiringPi) |
 | [src/pico](src/pico/) | 4-axis servo & LED PWM firmware (Raspberry Pi Pico) |
-| [train](train/) | Joint-3D / YOLO model training and HInt 80-case benchmarks |
+| [train](train/) | 3D hand pose and YOLO model training and HInt 80-case benchmarks |
 | [tests](tests/) | C (ASan/UBSan) and Python invariant tests |
 | [check.sh](check.sh) | Ruff, Pyright, Clang Static Analyzer, and test runner |
 | [docs](docs/) | README 그림·데모 영상 |
@@ -44,7 +44,7 @@
 
 ### 주요 기능
 
-- Raspberry Pi 5 온디바이스 손 추적: YOLO11n-pose와 Joint-3D로 손 관절 21점 추정
+- Raspberry Pi 5 온디바이스 손 추적: YOLO11n-pose로 손을 검출하고 MobileNetV4 + Transformer Decoder 기반 3D 손 관절 추정 모델로 관절 21점의 위치 추정
 - 관측값 계산: 작업점, 손까지 거리, 손바닥 잘림 여부, 조명축
 - 순기구학, 해석적 손목 IK, 받침·팔 자세 계획 기반 4축 각도 결정
   - 작업점까지 목표 거리 320 mm 유지
@@ -172,13 +172,13 @@ Raspberry Pi 5에서 두 모델을 순서대로 실행한다. 기본 카메라 �
 | 단계 | 모델 및 런타임 | 입력 | 출력 |
 |---|---|---|---|
 | 손 검출 | YOLO11n-pose · NCNN | 320×320 | 손 영역과 정렬에 쓸 관절 위치 |
-| 관절 추정 | Joint-3D · ONNX Runtime | 회전 정렬한 손 영역 192×192 | 관절 21점의 2D 좌표, 가시성, 손목 기준 3D 좌표 |
+| 관절 추정 | MobileNetV4 + Transformer Decoder · ONNX Runtime | 회전 정렬한 손 영역 192×192 | 관절 21점의 2D 좌표, 가시성, 손목 기준 3D 좌표 |
 
-Joint-3D는 MobileNetV4로 특징을 추출하고 3층 Transformer 디코더로 각 관절의 위치를 추정한다.
+3D 손 관절 추정 모델은 MobileNetV4로 특징을 추출하고 3층 Transformer 디코더로 각 관절의 위치를 추정한다.
 
 ### 3.2 모델 비교 및 선택
 
-손의 위치와 조명축을 계산하려면 관절의 깊이 정보가 필요하다. 최종 구성에는 2D 좌표와 손목 기준 3D 좌표를 함께 출력하는 Joint-3D를 사용했다. 3.5절에서는 이 구성과 MediaPipe Hand Landmarker(VIDEO 모드)의 지연 시간과 처리율을 비교한다.
+손의 위치와 조명축을 계산하려면 관절의 깊이 정보가 필요하다. 따라서 2D 좌표와 손목 기준 3D 좌표를 함께 출력하는 모델을 선택했다. 3.5절에서는 이 구성과 MediaPipe Hand Landmarker(VIDEO 모드)의 지연 시간과 처리율을 비교한다.
 
 ### 3.3 추론 결과 후처리
 
@@ -427,7 +427,7 @@ sudo usermod -aG dialout $USER
 저장소에 두 모델이 포함되어 있어 `git clone`과 `./setup.sh`를 마치면 별도 모델 다운로드 없이 `./demo.sh`를 실행할 수 있다.
 
 - YOLO11n-pose 검출기: `models/hand_detector_320_ncnn_model/` 안에 `model.ncnn.param`, `model.ncnn.bin`, `metadata.yaml`
-- Joint-3D 관절 모델: `models/hand_pose_3d_192.onnx`
+- 3D 손 관절 추정 모델: `models/hand_pose_3d_192.onnx`
 
 ### 5.3 Pico 펌웨어
 
