@@ -540,9 +540,6 @@ python demo/demo_follow_app.py --cad
 
 손 인식 정확도
 
-- YOLO11n + FPN SimCC 경로 실물 시험에서 작업점이 화면 가장자리로 반복 이동, 관절 한계 도달
-  - 원인 미확정
-  - MediaPipe 기반 경로로 변경
 - 손 모양 변화와 근거리 오검출로 거리 추정값 급변
   - 5개 중앙값 필터, Shrink Lock(0.3 s 내 0.55배, 2 s 유지), 역거리 EMA 0.3 적용
 - 1~4프레임 단위 손 미검출
