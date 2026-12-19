@@ -56,7 +56,7 @@
 |---|---|---|
 | 구동부 | 베이스 스텝 모터 + 전용 드라이버, 나머지 3축 서보를 PCA9685로 PWM 출력 | MG996R 2개, SG90 2개를 Pico가 직접 PWM 제어. 서보는 외부 전원 사용 |
 | 장치 연결 | 카메라–Pi 5 USB, Pi 5–MCU UART | 카메라–Pi 5 CSI, Pi 5–Pico USB 시리얼 |
-| 손 인식 | 왼손, 오른손 동시 지원 | 한 번에 한 손만 추적 (`num_hands=1`) |
+| 손 인식 | 왼손, 오른손 동시 지원 | 한 번에 한 손만 추적 |
 | IPC 및 제어 | Python이 손 정보 전달, C가 조명 목표 위치 계산 | Python이 작업점·거리·조명축 계산 후 Unix 소켓으로 전달, C가 4축 각도 계산 |
 | LED 밝기 | 손 위치와 자세에 따른 동적 밝기 조절 | 고정 밝기, 종료 시 소등 |
 
@@ -153,7 +153,7 @@
 |---|---|
 | Raspberry Pi OS | Debian 13 trixie |
 | Python | 3.11 이상 3.14 미만 (`pyproject.toml`), Pi 3.13.5 |
-| 추론 런타임 | Ultralytics · NCNN · ONNX Runtime (기본), MediaPipe (선택). 버전은 5.1절에서 확인 |
+| 추론 런타임 | Ultralytics · NCNN · ONNX Runtime (기본), MediaPipe (성능 비교용). 버전은 5.1절에서 확인 |
 | gcc | TODO(이강석: Pi 조회) |
 | wiringPi | 3.x |
 | Pico 빌드·업로드 | arduino-cli, arduino-pico 6.5.0, picotool 2.1.1 |
@@ -178,9 +178,7 @@ Joint-3D는 MobileNetV4로 특징을 추출하고 3층 Transformer 디코더로 
 
 ### 3.2 모델 비교 및 선택
 
-초기 YOLO11n + FPN SimCC 구성은 깊이 출력이 없었고, 실물 시험에서 작업점이 화면 가장자리로 이동해 로봇 팔이 관절 한계에 도달했다. 최종 구성에는 손의 3차원 자세를 추정하는 Joint-3D를 사용했다.
-
-비교용 MediaPipe Hand Landmarker는 `./demo.sh --mp`로 실행하며 기본 모드는 VIDEO다.
+손의 위치와 조명축을 계산하려면 관절의 깊이 정보가 필요하다. 최종 구성에는 2D 좌표와 손목 기준 3D 좌표를 함께 출력하는 Joint-3D를 사용했다. 3.5절에서는 이 구성과 MediaPipe Hand Landmarker(VIDEO 모드)의 지연 시간과 처리율을 비교한다.
 
 ### 3.3 추론 결과 후처리
 
@@ -196,7 +194,7 @@ Joint-3D는 MobileNetV4로 특징을 추출하고 3층 Transformer 디코더로 
 \mathbf{u} = \frac{P_5 - P_{17}}{\lVert P_5 - P_{17} \rVert}, \qquad \mathbf{v} = \frac{P_2 - P_{17}}{\lVert P_2 - P_{17} \rVert}, \qquad \mathbf{a} = \frac{\mathbf{u} + \mathbf{v}}{\lVert \mathbf{u} + \mathbf{v} \rVert}
 ```
 
-- $`P_k`$: MediaPipe 형식 손 관절 $`k`$번 점 (World 좌표)
+- $`P_k`$: 손 관절 21점 중 $`k`$번 점 (World 좌표)
 - 조명축 $`\mathbf{a}`$는 엄지·검지 쪽에서 조명이 들어오도록 받침·팔 자세 결정에 사용
 - 손바닥 잘림: 손목과 손가락 뿌리 5점(0, 5, 9, 13, 17) 중 화면 안 점이 4개 미만이면 잘림으로 판단
 
@@ -421,7 +419,7 @@ send_logical_angles(logical_deg);
 
 - Raspberry Pi OS (Debian 13 trixie)
 - 기본 입력은 Pi 카메라(`--source picam --width 640 --height 360`)다. USB 웹캠은 `--source webcam --camera-index 0`으로 선택한다.
-- Pi 카메라는 최초 `./setup.sh` 실행 전에 `sudo apt install python3-picamera2`로 준비한다. 시스템 Python에서 `picamera2`를 불러올 수 있으면 설치 스크립트가 새 가상환경에 시스템 패키지를 연결한다. 기존 가상환경은 자동으로 변경되지 않는다.
+- Pi 카메라는 Raspberry Pi OS 시스템 패키지를 사용한다. 최초 `./setup.sh` 실행 전에 `sudo apt install python3-picamera2`로 준비한다. 시스템 Python에서 `picamera2`를 불러올 수 있으면 설치 스크립트가 새 가상환경에 시스템 패키지를 연결한다. 기존 가상환경은 자동으로 변경되지 않는다.
 
 ```bash
 # wiringPi 3.x
@@ -443,10 +441,9 @@ sudo usermod -aG dialout $USER
 
 ### 5.2 모델 파일
 
-- 기본 모델은 저장소에 포함되지 않는다. 별도로 받은 파일을 아래 경로에 배치한다. 파일이 없으면 `./demo.sh --mp`로 실행할 수 있다.
+- 저장소에 포함되지 않은 자체 모델 파일을 다음 경로에 복사한다.
   - 검출기: `models/hand_detector_320_ncnn_model/` 안에 `model.ncnn.param`, `model.ncnn.bin`, `metadata.yaml`
   - 관절 모델: `models/hand_pose_3d_192.onnx`
-- `./demo.sh --mp` 사용 시 MediaPipe 모델: `./setup.sh`가 `data/models/`에 다운로드
 
 ### 5.3 Pico 펌웨어
 
@@ -474,7 +471,7 @@ cd ../..
 ```
 
 - `check.sh`: Ruff, Pyright, C 엄격 컴파일, clang 정적 분석, C 시험(ASan, UBSan), Python 시험
-- C 제어 시험 `tests/test_control.c` 통과 확인 (2026-12-18, Windows MinGW gcc 6.3, sanitizer 미적용)
+- C 제어 시험 `tests/test_control.c` 통과 확인 (Windows MinGW gcc 6.3, sanitizer 미적용)
 
 ### 5.5 실행 순서
 
@@ -490,8 +487,7 @@ cd ../..
 ./src/control/shadowless_ctrl /dev/ttyACM0 --target-dist-mm 320 --max-speed-deg-s 45 --camera-yaw-deg 180
 
 # 터미널 2
-./demo.sh          # 자체 모델 (YOLO 검출기 NCNN + 3D 관절 모델 ONNX)
-./demo.sh --mp     # MediaPipe Hand Landmarker
+./demo.sh          # 자체 모델 (검출기 NCNN + 3D 관절 모델 ONNX)
 ```
 
 - 선택 옵션: `--tolerance-mm`, `--perf-log`, `--source webcam`, `--hand-scale`
@@ -508,8 +504,6 @@ pip install -r requirements.txt
 cd sl_bridge && gcc -std=gnu99 -O2 -o sim_bridge sim_bridge.c shadowless_control.c -lm && cd ..
 python demo/demo_follow_app.py --cad
 ```
-
-- `sl_bridge/shadowless_control.c`는 이 저장소 `338b81b`의 `src/control/shadowless_control.c` 복사본
 
 ---
 
@@ -541,9 +535,6 @@ python demo/demo_follow_app.py --cad
 
 손 인식 정확도
 
-- YOLO11n + FPN SimCC 경로 실물 시험에서 작업점이 화면 가장자리로 반복 이동, 관절 한계 도달
-  - 원인 미확정
-  - MediaPipe 기반 경로로 변경
 - 손 모양 변화와 근거리 오검출로 거리 추정값 급변
   - 5개 중앙값 필터, Shrink Lock(0.3 s 내 0.55배, 2 s 유지), 역거리 EMA 0.3 적용
 - 1~4프레임 단위 손 미검출
@@ -556,13 +547,13 @@ python demo/demo_follow_app.py --cad
 
 하드웨어 및 기구
 
-- 동봉 플라스틱 혼에 M3 나사 체결 불가, J2 혼 나사 조립 곤란
-  - 금속 혼(25T) 적용, J2 브래킷 홈·벽 두께 수정, 조립 순서 변경
-- J1 흔들림 발생
+- 서보 동봉 플라스틱 혼에 M3 나사 체결 불가, 팔 관절 혼 나사 조립 곤란
+  - 금속 혼(25T)으로 교체, 팔 관절 브래킷의 서보 장착 홈·벽 두께 수정, 조립 순서 변경
+- 베이스 회전부 흔들림 발생
   - 4.8 mm 스페이서 사용 시 턴테이블이 서보 혼에만 지지됨
-  - 4.3 mm 스페이서로 교체하여 턴테이블을 슬라이딩 링에 지지
-- LED 기판 뒷면 납땜(약 2.5 mm)으로 어댑터 장착 불가
-  - 어댑터 상단 턱 제거, 뒷면 공간 3.5 mm로 재설계
+  - 스페이서를 4.3 mm로 교체하여 흔들림 감소
+- LED 모듈 기판 뒷면 납땜부(약 2.5 mm)와 어댑터 간섭으로 장착 불가
+  - 어댑터 상단 턱 제거, 기판 뒷면 여유 공간 3.5 mm로 재설계
 
 개발 일정
 
@@ -579,12 +570,12 @@ python demo/demo_follow_app.py --cad
 
 ### 7.3 향후 개선 사항
 
-- 서보 전원 전류 측정 및 어댑터 용량 재검토
-- Pico 펌웨어에 통신 단절 감지 및 정지 동작 추가
-- 사용자별 손 크기 보정 절차 추가
-- 영상 밝기 기반 LED 밝기 연속 조절
-- 서보 전원을 단자대로 분리, 브레드보드를 PCB로 교체
-- 양손 인식 기반 조명 거리 및 각도 조절 기능 추가
+- 작업 영역 인식 기반 조명 제어
+  - 손 위치와 함께 책상 위 작업 대상(종이, 기판, 부품 등)을 인식하여 조명 위치 결정
+- 작업 유형별 조명 설정
+  - 필기, 납땜, 부품 조립 등 작업 종류에 따른 조명 거리, 각도, 밝기 설정
+- 양손 인식 기반 조명 거리 및 각도 조절
+- 주변 밝기에 따른 LED 밝기 자동 조절
 
 ---
 
