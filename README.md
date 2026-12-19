@@ -510,8 +510,6 @@ cd sl_bridge && gcc -std=gnu99 -O2 -o sim_bridge sim_bridge.c shadowless_control
 python demo/demo_follow_app.py --cad
 ```
 
-- `sl_bridge/shadowless_control.c`는 이 저장소 `338b81b`의 `src/control/shadowless_control.c` 복사본
-
 ---
 
 ## 6. 데모 소개
