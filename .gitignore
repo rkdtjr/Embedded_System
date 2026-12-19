@@ -1,4 +1,5 @@
 # build output
+/build/
 shadowless_ctrl
 *.o
 
