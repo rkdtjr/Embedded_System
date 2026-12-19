@@ -441,9 +441,10 @@ sudo usermod -aG dialout $USER
 
 ### 5.2 모델 파일
 
-- 저장소에 포함되지 않은 자체 모델 파일을 다음 경로에 복사한다.
-  - 검출기: `models/hand_detector_320_ncnn_model/` 안에 `model.ncnn.param`, `model.ncnn.bin`, `metadata.yaml`
-  - 관절 모델: `models/hand_pose_3d_192.onnx`
+저장소에 두 모델이 포함되어 있어 `git clone`과 `./setup.sh`를 마치면 별도 모델 다운로드 없이 `./demo.sh`를 실행할 수 있다.
+
+- YOLO11n-pose 검출기: `models/hand_detector_320_ncnn_model/` 안에 `model.ncnn.param`, `model.ncnn.bin`, `metadata.yaml`
+- Joint-3D 관절 모델: `models/hand_pose_3d_192.onnx`
 
 ### 5.3 Pico 펌웨어
 

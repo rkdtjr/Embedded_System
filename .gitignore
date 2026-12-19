@@ -14,5 +14,11 @@ __pycache__/
 data/
 results/
 runs/
-/models/
+/models/*
+!/models/hand_pose_3d_192.onnx
+!/models/hand_detector_320_ncnn_model/
+/models/hand_detector_320_ncnn_model/*
+!/models/hand_detector_320_ncnn_model/metadata.yaml
+!/models/hand_detector_320_ncnn_model/model.ncnn.param
+!/models/hand_detector_320_ncnn_model/model.ncnn.bin
 *.task
