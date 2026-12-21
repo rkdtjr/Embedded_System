@@ -17,14 +17,14 @@
 
 ## 저장소 구성
 
-| Path | Description |
+| 경로 | 내용 |
 |---|---|
-| [src/shadowless_ai](src/shadowless_ai/) | On-device hand tracking, post-processing, and observation sender (Python, Pi 5) |
-| [src/control](src/control/) | 4-axis kinematics, IK, trajectory planner, and 50Hz motor control process (C, wiringPi) |
-| [src/pico](src/pico/) | 4-axis servo & LED PWM firmware (Raspberry Pi Pico 2) |
-| [train](train/) | 3D hand pose and YOLO model training and HInt 80-case benchmarks |
-| [tests](tests/) | C (ASan/UBSan) and Python invariant tests |
-| [check.sh](check.sh) | Ruff, Pyright, Clang Static Analyzer, and test runner |
+| [src/shadowless_ai](src/shadowless_ai/) | 온디바이스 손 추적, 후처리, 관측값 송신 (Python, Pi 5) |
+| [src/control](src/control/) | 4축 기구학, IK, 궤적 계획, 50 Hz 모터 제어 프로세스 (C, wiringPi) |
+| [src/pico](src/pico/) | 4축 서보·LED PWM 펌웨어 (Raspberry Pi Pico 2) |
+| [train](train/) | 3D 손 관절 추정·YOLO 모델 학습, HInt 80장면 벤치마크 |
+| [tests](tests/) | C (ASan/UBSan), Python 불변 조건 시험 |
+| [check.sh](check.sh) | Ruff, Pyright, Clang Static Analyzer, 시험 실행 |
 | [docs](docs/) | README 그림·데모 영상 |
 
 ---
@@ -90,13 +90,12 @@
 | 전해 커패시터 1000 µF | 1 | 서보 구동 시 전원 전압 변동 완화 |
 | USB-C 어댑터 | 1 | Pi 5 전원 |
 
-
 | 연결 | 방식 | 사양 |
 |---|---|---|
 | 카메라 → Pi 5 | CSI-2 | 640×360 출력, 센서 전체 모드 2304×1296 |
 | Pi 5 ↔ Pico | USB 시리얼 (CDC) | 115200 bps, `/dev/ttyACM0`, Pico 전원 겸용 |
 | Pico → 서보 | PWM | 50 Hz, 20 ms 주기 각도 갱신 |
-| Pico → LED | PWM | 1 kHz, 0~255 |
+| Pico → LED | PWM | 1 kHz, 0 ~ 255 |
 | 전원 | 2계통 분리 | 서보·LED 외부 5 V 5 A, Pi 5 USB-C |
 | 접지 | 공통 GND | 외부 전원, 서보, LED, Pico GND 연결 |
 
@@ -170,23 +169,27 @@
 
 ### 3.1 손 추적 모델
 
-Raspberry Pi 5에서 두 모델을 순서대로 실행한다. 기본 카메라 입력은 640×360이며, `demo.sh`는 각 모델에 CPU 스레드 2개씩을 지정한다.
+- Raspberry Pi 5에서 손 검출 모델과 관절 추정 모델 순차 실행
+- 기본 카메라 입력 640×360, `demo.sh`에서 모델별 CPU 스레드 2개 지정
 
 | 단계 | 모델 및 런타임 | 입력 | 출력 |
 |---|---|---|---|
-| 손 검출 | YOLO11n-pose · NCNN | 320×320 | 손 영역과 정렬에 쓸 관절 위치 |
-| 관절 추정 | MobileNetV4 + Transformer Decoder · ONNX Runtime | 회전 정렬한 손 영역 192×192 | 관절 21점의 2D 좌표, 가시성, 손목 기준 3D 좌표 |
+| 손 검출 | YOLO11n-pose (NCNN) | 320×320 | 손 영역과 정렬에 쓸 관절 위치 |
+| 관절 추정 | MobileNetV4 + Transformer Decoder (ONNX Runtime) | 회전 정렬한 손 영역 192×192 | 관절 21점의 2D 좌표, 가시성, 손목 기준 3D 좌표 |
 
-3D 손 관절 추정 모델은 MobileNetV4로 특징을 추출하고 3층 Transformer 디코더로 각 관절의 위치를 추정한다.
+- 관절 추정 모델: MobileNetV4로 특징 추출, 3층 Transformer Decoder로 관절별 위치 추정
 
 ### 3.2 모델 비교 및 선택
 
-조명 위치 계산에는 관절 21점의 2D 좌표와 손목 기준 3D 좌표가 함께 필요하다. 2D 좌표로 작업점과 손까지 거리를 구하고, 3D 좌표로 손 기울기를 보정하고 조명축을 계산한다. 두 좌표를 모두 출력하는 자체 모델과 MediaPipe Hand Landmarker를 Raspberry Pi 5에서 비교했다.
+- 조명 위치 계산에 관절 21점의 2D 좌표와 손목 기준 3D 좌표 필요
+  - 2D 좌표: 작업점, 손까지 거리 계산
+  - 3D 좌표: 손 기울기 보정, 조명축 계산
+- 두 좌표를 모두 출력하는 자체 모델과 MediaPipe Hand Landmarker를 Raspberry Pi 5에서 비교
 
 | 항목 | 자체 모델 | MediaPipe Hand Landmarker |
 |---|---|---|
-| 구성 | YOLO11n-pose 손 검출 + MobileNetV4·Transformer Decoder 관절 추정 | 손바닥 검출 + 랜드마크 추정 |
-| Latency P50 / P95 | 38.5 / 72.5 ms | 41.3 / 49.5 ms |
+| 구성 | YOLO11n-pose 손 검출, MobileNetV4 + Transformer Decoder 관절 추정 | 손바닥 검출, 랜드마크 추정 |
+| 지연 시간 P50 / P95 | 38.5 / 72.5 ms | 41.3 / 49.5 ms |
 | FPS P50 | 32.0 | 27.5 |
 
 - P50 기준 지연 시간이 짧고 처리율이 높은 자체 모델 선택
@@ -240,7 +243,6 @@ d = \frac{f}{\mathrm{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \right)}, 
 | 종료 신호 | 홈 자세(서보 90°) 명령 1회 전송, LED 소등 |
 
 - LED는 손 검출 여부와 관계없이 고정 밝기
-
 - 제어 주기 처리 순서 (`sl_controller_step`)
   - 거리 필터: 5개 중앙값, Shrink Lock, 역거리 EMA 0.3
   - 화면 조준 오차 계산
@@ -253,9 +255,9 @@ d = \frac{f}{\mathrm{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \right)}, 
 
 | 지표 | 모델 | P50 | P75 | P95 |
 |---|---|---:|---:|---:|
-| Latency (ms) | 자체 모델 | 38.5 | 44.2 | 72.5 |
+| 지연 시간 (ms) | 자체 모델 | 38.5 | 44.2 | 72.5 |
 | | MediaPipe | 41.3 | 45.6 | 49.5 |
-| 초 당 프레임 (FPS) | 자체 모델 | 32.0 | 30.4 | 15.3 |
+| FPS | 자체 모델 | 32.0 | 30.4 | 15.3 |
 | | MediaPipe | 27.5 | 27.2 | 25.6 |
 
 ---
@@ -270,7 +272,7 @@ d = \frac{f}{\mathrm{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \right)}, 
 
 - Python, C 프로세스 분리
   - AI 추론과 제어 로직의 독립 실행
-  - AI 프로세스 지연 또는 종료 시에도 C 제어기가 300 ms 후 HOLD로 전환
+  - AI 프로세스 지연 또는 종료 시에도 C 제어 프로세스가 300 ms 후 HOLD로 전환
 - Python 캡처 스레드
   - 추론 중에도 카메라 프레임 수신 지속, 메인 스레드는 최신 프레임만 처리
 - C 수신 스레드와 제어 스레드
@@ -286,7 +288,7 @@ d = \frac{f}{\mathrm{median}_i \left( \dfrac{\ell_i}{s \, L_i \, c_i} \right)}, 
 - AF_UNIX SOCK_DGRAM, `/tmp/shadowless_light.sock`
 - 프레임당 메시지 1개, 메시지 단위 전달
 - C에서 `unlink` 후 `bind`, Python은 논블로킹 `sendto`
-  - 제어기 미실행 또는 수신 버퍼 포화 시 송신 실패를 무시하여 AI 루프 지연 방지
+  - C 제어 프로세스 미실행 또는 수신 버퍼 포화 시 송신 실패를 무시하여 AI 루프 지연 방지
 
 ```
 O,<seq>,<capture_ms>,<valid>,<tx>,<ty>,<w>,<h>,<dist_mm>,<cropped>,<has_axis>[,<ax>,<ay>,<az>]\n
@@ -309,7 +311,7 @@ O,<seq>,<capture_ms>,<valid>,<tx>,<ty>,<w>,<h>,<dist_mm>,<cropped>,<has_axis>[,<
 | 서보 각도 | `S,<J1>,<J2>,<J4>,<J3>\n` (서보 각도 × 10) | 제어 루프 매 주기 |
 | LED 밝기 | `L,<0~255>\n` | 값 변경 시 |
 
-- 서보 각도 = 90 + 부호 × 논리 각도 (J2만 부호 −1), 0~180° 제한
+- 서보 각도 = 90 + 부호 × 논리 각도 (J2만 부호 −1), 0 ~ 180° 제한
 - Pico는 값이 4개 미만인 `S` 명령과 47자 초과 명령을 폐기
 
 ### 4.4 동기화
@@ -414,7 +416,8 @@ send_logical_angles(logical_deg);
 
 ### 5.1 설치 및 빌드
 
-Raspberry Pi 5에서 Raspberry Pi OS 64비트(Trixie)와 Pi 카메라를 사용한다. 추론 모델은 저장소에 포함되어 있다.
+- Raspberry Pi 5, Raspberry Pi OS 64-bit (Debian 13 trixie), Pi 카메라 사용
+- 추론 모델은 저장소에 포함
 
 ```bash
 cd ~
@@ -425,11 +428,14 @@ cd Embedded_System
 ./setup.sh && ./build.sh
 ```
 
-`setup.sh`는 시스템 패키지와 Python 환경, Arduino CLI를 설치한다. `build.sh`는 C 제어기와 Pico 2 펌웨어를 빌드한다. 시리얼 권한을 새로 부여한 경우 로그아웃 후 다시 로그인한다.
+- `setup.sh`: 시스템 패키지, Python 환경, Arduino CLI 설치
+- `build.sh`: C 제어 프로세스, Pico 2 펌웨어 빌드
+- 시리얼 권한을 새로 부여한 경우 로그아웃 후 재로그인 필요
 
 ### 5.2 Pico 2 펌웨어 업로드
 
-서보 전원을 끈 상태에서 BOOTSEL 버튼을 누른 채 Pico 2를 USB로 연결한다. `RP2350` 드라이브가 마운트되면 실행한다.
+- 서보 전원 차단 상태에서 BOOTSEL 버튼을 누른 채 Pico 2를 USB로 연결
+- `RP2350` 드라이브 마운트 후 실행
 
 ```bash
 cd ~/Embedded_System
@@ -438,35 +444,33 @@ cd ~/Embedded_System
 
 ### 5.3 실행 및 종료
 
-배선과 공통 GND를 확인하고 Pico 2가 재부팅되어 `/dev/ttyACM0`으로 연결되면 서보 전원을 켠다.
+- 배선과 공통 GND 확인, Pico 2 재부팅 후 `/dev/ttyACM0` 연결 확인 뒤 서보 전원 인가
 
-**터미널 1 — 제어기**
+터미널 1: C 제어 프로세스
 
 ```bash
 cd ~/Embedded_System
 ./src/control/shadowless_ctrl
 ```
 
-**터미널 2 — 손 추적**
+터미널 2: 손 추적
 
 ```bash
 cd ~/Embedded_System
 ./demo.sh
 ```
 
-종료할 때는 터미널 1에서 `Ctrl+C`를 누른다. 홈 자세 복귀와 LED 소등을 확인한 뒤 터미널 2에서 `Ctrl+C`를 누른다.
+- 종료: 터미널 1에서 `Ctrl+C`, 홈 자세 복귀와 LED 소등 확인 후 터미널 2에서 `Ctrl+C`
 
 ### 5.4 시뮬레이터
 
-실물 하드웨어 없이 제어기를 실행하는 방법은 [Embedded_MuJoCo](https://github.com/rkdtjr/Embedded_MuJoCo)를 참고한다.
+- 하드웨어 없이 제어 알고리즘 실행: [Embedded_MuJoCo](https://github.com/rkdtjr/Embedded_MuJoCo) 참고
 
 ---
 
 ## 6. 데모 소개
 
 ### 6.1 실물 데모
-
-- 실물 시험 영상
 
 | 영상 | 내용 |
 |---|---|
@@ -479,8 +483,8 @@ cd ~/Embedded_System
 
 | 영상 | 내용 |
 |---|---|
-| ![관절 슬라이더](docs/images/mujoco_slider_demo.gif) <br> [관절 조작, 1분 46초](docs/videos/mujoco_slider_demo.mp4) | J1~J4 개별 조작, 작업물 조준, 헤드 카메라 시점 확인 |
-| ![손 추종](docs/images/mujoco_follow_demo.gif) <br> [손 추종, 1분 24초](docs/videos/mujoco_follow_demo.mp4) | main 제어기 연결, 손 위치 변경에 따른 4축 추종 |
+| ![관절 슬라이더](docs/images/mujoco_slider_demo.gif) <br> [관절 조작, 106 s](docs/videos/mujoco_slider_demo.mp4) | J1 ~ J4 개별 조작, 작업물 조준, 헤드 카메라 시점 확인 |
+| ![손 추종](docs/images/mujoco_follow_demo.gif) <br> [손 추종, 84 s](docs/videos/mujoco_follow_demo.mp4) | main 제어 알고리즘 연결, 손 위치 변경에 따른 4축 추종 |
 
 ---
 
@@ -492,7 +496,7 @@ cd ~/Embedded_System
 
 - 손 모양 변화와 근거리 오검출로 거리 추정값 급변
   - 5개 중앙값 필터, Shrink Lock(0.3 s 내 0.55배, 2 s 유지), 역거리 EMA 0.3 적용
-- 1~4프레임 단위 손 미검출
+- 1 ~ 4프레임 단위 손 미검출
   - Python에서 최대 5프레임 이전 검출값 유지, C에서 0.4 s 이탈 유지
 
 처리 지연
