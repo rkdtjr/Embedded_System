@@ -154,8 +154,8 @@
 | Raspberry Pi OS | Debian 13 trixie |
 | Python | 3.11 이상 3.14 미만 (`pyproject.toml`), Pi 3.13.5 |
 | 추론 런타임 | Ultralytics · NCNN · ONNX Runtime (기본), MediaPipe (성능 비교용) |
-| gcc | TODO(이강석: Pi 조회) |
-| wiringPi | 3.x |
+| gcc | 14.2.0 (Debian 14.2.0-19) |
+| wiringPi | 3.20 |
 | Pico 빌드·업로드 | Arduino CLI 1.6.1, Arduino-Pico 6.5.0, USB BOOTSEL (UF2) |
 | build123d | 0.13.0 |
 | MuJoCo | 4.0.1 |
